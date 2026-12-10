@@ -1,0 +1,164 @@
+// STOCKSHELF: start-up, sign-in, the tab bar and moving between screens.
+import { h, put, add, clear, icon, toast, dialog } from './ui.js';
+import { call, me, cachedMe, catalog, queue, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded } from './api.js';
+import { S, can, go } from './state.js';
+import { listenForWedge } from './scanner.js';
+import { renderScan, stopCamera } from './screens/scan.js';
+import { renderFind, renderMake } from './screens/find.js';
+import { renderLabels } from './screens/labels.js';
+import { renderReports } from './screens/reports.js';
+import { renderAdmin } from './screens/admin.js';
+
+const CFG = window.STOCKSHELF || {};
+const root = document.getElementById('app');
+let cleanup = null;
+
+/* ------------------------------------------------------------------ sign-in */
+
+function showSignIn(message) {
+  stopCamera();
+  if (cleanup) { cleanup(); cleanup = null; }
+  const btn = h('div', { class: 'gbtn' });
+  const err = h('p', { class: 'error', role: 'alert' }, message || '');
+  const dev = CFG.DEV_LOGIN ? h('form', { class: 'dev-login', onsubmit: (e) => {
+    e.preventDefault();
+    const email = e.target.email.value.trim();
+    if (email) { setCredential('tok:' + email); start(); }
+  } }, h('p', { class: 'small muted' }, 'Test mode: sign in as'),
+  h('input', { class: 'input', name: 'email', type: 'email', placeholder: 'name@example.com', 'aria-label': 'Email' }),
+  h('button', { class: 'btn primary' }, 'Sign in')) : null;
+  put(root, h('div', { class: 'signin' },
+    h('div', { class: 'signin-card' },
+      h('div', { class: 'brand big' }, 'STOCKSHELF'),
+      h('div', { class: 'brand-sub' }, 'Khwaish By Closet Hues'),
+      h('p', null, 'Sign in with the Gmail the owner added for you.'),
+      btn, dev, err)));
+  if (!CFG.DEV_LOGIN) renderGoogleButton(btn);
+}
+
+window.addEventListener('ss-signin-needed', () => {
+  toast('Your sign-in ran out. Sign in again; your scans are kept and will be sent.', 'error');
+  showSignIn();
+});
+
+/* ------------------------------------------------------------------ start-up */
+
+async function start() {
+  if (!currentUser()) { showSignIn(); return; }
+  const cached = cachedMe();
+  catalog.loadSaved();
+  if (cached) { S.me = cached; shell(); }
+  else put(root, h('div', { class: 'loading' }, h('div', { class: 'brand big' }, 'STOCKSHELF'), h('p', null, 'Signing in…')));
+  try {
+    S.me = await me();
+  } catch (e) {
+    if (e instanceof SignInNeeded || !cached) {
+      if (!(e instanceof SignInNeeded)) signOut();
+      showSignIn(e.message);
+      return;
+    }
+    toast(e.message, 'error'); // offline: carry on with what the phone has
+  }
+  if (!cached) shell(); else drawHeader();
+  if (!catalog.data) {
+    put(document.getElementById('view'), h('div', { class: 'loading' }, h('p', null, 'Loading products…')));
+  }
+  try {
+    await catalog.refresh();
+    route();
+  } catch (e) {
+    if (e instanceof SignInNeeded) { showSignIn(e.message); return; }
+    toast('Could not load the product list: ' + e.message, 'error');
+  }
+  queue.run();
+}
+
+/* ------------------------------------------------------------------ the frame around every screen */
+
+function tabsFor() {
+  const t = [];
+  if (S.me.role === 'Tailor') t.push(['make', 'To make', 'needle']);
+  if (S.me.actions.length) t.push(['scan', 'Scan', 'camera']);
+  if (can('catalog')) t.push(['find', 'Find', 'search']);
+  if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
+  if (can('reports')) t.push(['reports', 'Reports', 'chart']);
+  if (can('users')) t.push(['admin', 'Admin', 'gear']);
+  return t;
+}
+
+function shell() {
+  put(root, 
+    h('header', { class: 'top', id: 'top' }),
+    h('nav', { class: 'tabbar', id: 'tabbar', 'aria-label': 'Screens' }),
+    h('main', { id: 'view', class: 'view' }));
+  drawHeader();
+  route();
+}
+
+function drawHeader() {
+  const top = document.getElementById('top');
+  if (!top) return;
+  const pending = queue.pending();
+  put(top, 
+    h('a', { class: 'brand', href: '#' }, 'STOCKSHELF'),
+    h('div', { class: 'top-right' },
+      pending ? h('span', { class: 'badge badge-wait', title: 'Changes waiting to reach the sheet' }, icon('clock'), ' ', pending, queue.offline ? ' · no signal' : '') : null,
+      h('button', { class: 'btn ghost user-btn', onclick: userMenu },
+        h('span', { class: 'user-name' }, S.me.name), h('span', { class: 'role-pill' }, S.me.role))));
+  const bar = document.getElementById('tabbar');
+  const cur = (location.hash.slice(1) || '').split('/')[0];
+  put(bar, tabsFor().map(([k, label, ic]) => h('a', { href: '#' + k, class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
+    icon(ic), h('span', null, label))));
+}
+
+async function userMenu() {
+  const u = currentUser();
+  const choice = await dialog(S.me.name, h('div', null,
+    h('p', null, S.me.email, ' · ', S.me.role),
+    h('p', { class: 'small muted' }, 'Product list from ', catalog.at || '—', '. It refreshes when you open STOCKSHELF.'),
+    queue.pending() ? h('p', { class: 'small error' }, queue.pending() + ' changes are still waiting to be sent from this phone. Signing out keeps them until you sign in again.') : null),
+  [{ label: 'Refresh product list', value: 'refresh' }, { label: 'Sign out', value: 'out', kind: 'danger' }, { label: 'Close', value: null }]);
+  if (choice === 'refresh') {
+    try { await catalog.refresh(); toast('Product list refreshed.', 'ok'); route(); } catch (e) { toast(e.message, 'error'); }
+  } else if (choice === 'out') {
+    signOut();
+    showSignIn();
+  }
+  return u;
+}
+
+/* ------------------------------------------------------------------ screens */
+
+function route() {
+  const view = document.getElementById('view');
+  if (!view || !S.me) return;
+  if (cleanup) { cleanup(); cleanup = null; }
+  const tabs = tabsFor().map((t) => t[0]);
+  let [screen, arg] = (location.hash.slice(1) || '').split('/');
+  if (!tabs.includes(screen)) { screen = tabs[0]; history.replaceState(null, '', '#' + screen); }
+  drawHeader();
+  if (!catalog.data) {
+    put(view, h('div', { class: 'loading' }, h('p', null, 'Loading products…')));
+    return;
+  }
+  view.className = 'view view-' + screen;
+  if (screen === 'scan') cleanup = renderScan(view);
+  else if (screen === 'find') cleanup = renderFind(view, arg);
+  else if (screen === 'make') cleanup = renderMake(view);
+  else if (screen === 'stickers') cleanup = renderLabels(view);
+  else if (screen === 'reports') cleanup = renderReports(view, arg);
+  else if (screen === 'admin') cleanup = renderAdmin(view);
+}
+
+window.addEventListener('hashchange', route);
+queue.listeners.add(() => drawHeader());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopCamera();
+});
+listenForWedge((code, how) => { if (S.codeHandler) S.codeHandler(code, how); });
+// A product photo that cannot load (no signal, photo removed) leaves a plain space, not a broken-image sign.
+document.addEventListener('error', (e) => { if (e.target && e.target.tagName === 'IMG') e.target.classList.add('img-failed'); }, true);
+
+start();
+
+export { go, call };

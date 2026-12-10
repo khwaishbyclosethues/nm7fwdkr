@@ -1,0 +1,2 @@
+zxing-wasm 3.1.8 (MIT, see zxing-wasm-LICENSE.txt), compiled from zxing-cpp (Apache License 2.0, https://github.com/zxing-cpp/zxing-cpp).
+zxing-reader.js is the package's reader entry bundled into one file; zxing_reader.wasm is unchanged.
