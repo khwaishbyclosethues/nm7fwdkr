@@ -6,6 +6,7 @@ import { listenForWedge } from './scanner.js';
 import { renderScan, stopCamera } from './screens/scan.js';
 import { renderFind } from './screens/find.js';
 import { renderOrders } from './screens/orders.js';
+import { renderCredit } from './screens/credit.js';
 import { renderTailors } from './screens/tailors.js';
 import { renderLabels } from './screens/labels.js';
 import { renderReports } from './screens/reports.js';
@@ -81,7 +82,7 @@ function tabsFor() {
   const t = [];
   if (S.me.role === 'Tailor') t.push(['tailors', 'To make', 'needle']);
   if (S.me.actions.length) t.push(['scan', 'Scan', 'camera']);
-  if (can('orders')) t.push(['orders', 'Orders', 'box']);
+  if (can('orders') || can('credit')) t.push(['orders', 'Orders', 'box']); // credit notes sit under Orders
   if (can('catalog')) t.push(['find', 'Find', 'search']);
   if (can('tailor:view') && S.me.role !== 'Tailor') t.push(['tailors', 'Tailors', 'needle']);
   if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
@@ -110,8 +111,8 @@ function drawHeader() {
       h('button', { class: 'btn ghost user-btn', onclick: userMenu },
         h('span', { class: 'user-name' }, S.me.name), h('span', { class: 'role-pill' }, S.me.role))));
   const bar = document.getElementById('tabbar');
-  const cur = (location.hash.slice(1) || '').split('/')[0];
-  put(bar, tabsFor().map(([k, label, ic]) => h('a', { href: '#' + k, class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
+  const cur = tabOf((location.hash.slice(1) || '').split('/')[0]);
+  put(bar, tabsFor().map(([k, label, ic]) => h('a', { href: '#' + (k === 'orders' && !can('orders') ? 'credit' : k), class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
     icon(ic), h('span', null, label))));
 }
 
@@ -141,13 +142,21 @@ async function userMenu() {
 
 /* ------------------------------------------------------------------ screens */
 
+/** The tab a screen sits under: credit notes are part of Orders. */
+function tabOf(screen) {
+  return screen === 'credit' ? 'orders' : screen;
+}
+
 function route() {
   const view = document.getElementById('view');
   if (!view || !S.me) return;
   if (cleanup) { cleanup(); cleanup = null; }
   const tabs = tabsFor().map((t) => t[0]);
   let [screen, arg] = (location.hash.slice(1) || '').split('/');
-  if (!tabs.includes(screen)) { screen = tabs[0]; history.replaceState(null, '', '#' + screen); }
+  if (screen === 'credit' && !can('credit')) screen = '';
+  if (!tabs.includes(tabOf(screen))) { screen = tabs[0]; arg = undefined; }
+  if (screen === 'orders' && !can('orders')) screen = 'credit';
+  if ((location.hash.slice(1) || '').split('/')[0] !== screen) history.replaceState(null, '', '#' + screen + (arg ? '/' + arg : ''));
   drawHeader();
   if (!catalog.data) {
     put(view, h('div', { class: 'loading' }, h('p', null, 'Loading products…')));
@@ -157,6 +166,7 @@ function route() {
   if (screen === 'scan') cleanup = renderScan(view);
   else if (screen === 'find') cleanup = renderFind(view, arg);
   else if (screen === 'orders') cleanup = renderOrders(view, arg);
+  else if (screen === 'credit') cleanup = renderCredit(view, arg);
   else if (screen === 'tailors') cleanup = renderTailors(view);
   else if (screen === 'stickers') cleanup = renderLabels(view);
   else if (screen === 'reports') cleanup = renderReports(view, arg);

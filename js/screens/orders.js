@@ -6,6 +6,7 @@ import { call, catalog } from '../api.js';
 import { S, can, go, recall, remember } from '../state.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
 import { seg } from './scan.js';
+import { ordersSwitch } from './credit.js';
 
 const IP_NUMBER = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 const STATE_CLASS = {
@@ -21,7 +22,7 @@ export function renderOrders(view, openId) {
   const st = { data: lastData, filter: recall('ordersFilter', 'pack'), busy: false };
   const head = h('section', { class: 'card' });
   const body = h('div');
-  put(view, head, body);
+  put(view, openId ? null : ordersSwitch('orders'), head, body);
 
   async function load(sync) {
     if (sync) {
