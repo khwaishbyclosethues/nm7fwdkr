@@ -6,15 +6,112 @@ import { historyTable, actionName, locKey } from '../components.js';
 import { seg, field } from './scan.js';
 
 export function renderReports(view, tab) {
-  tab = ['sales', 'stock', 'changes'].includes(tab) ? tab : 'sales';
+  tab = ['today', 'sales', 'stock', 'changes'].includes(tab) ? tab : 'today';
   const tabs = h('div', { class: 'tabs-inline' },
+    h('a', { href: '#reports/today', class: tab === 'today' ? 'on' : '' }, 'Today'),
     h('a', { href: '#reports/sales', class: tab === 'sales' ? 'on' : '' }, 'Sales'),
     h('a', { href: '#reports/stock', class: tab === 'stock' ? 'on' : '' }, 'Stock'),
     h('a', { href: '#reports/changes', class: tab === 'changes' ? 'on' : '' }, 'Changes'));
   const body = h('div');
   put(view, tabs, body);
+  if (tab === 'today') return todayReport(body);
   if (tab === 'sales') return salesReport(body);
   return tab === 'stock' ? stockReport(body) : changesReport(body);
+}
+
+/* ------------------------------------------------------------------ today: one day on one screen */
+
+function shiftDay(day, n) {
+  const d = new Date(day + 'T00:00:00Z');
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+}
+
+function todayReport(view) {
+  const st = { day: '' }; // empty: the server's today
+  const out = h('div');
+  add(view, out);
+  let seq = 0;
+
+  async function load() {
+    const mine = ++seq;
+    put(out, h('p', { class: 'muted' }, 'Loading…'));
+    try {
+      const d = await call('daySummary', { day: st.day });
+      if (mine === seq) { st.day = d.day; draw(d); }
+    } catch (e) {
+      if (mine === seq) put(out, h('p', { class: 'error' }, e.message), h('button', { class: 'btn', onclick: load }, 'Try again'));
+    }
+  }
+
+  function line(label, value, href, warn) {
+    if (!value) return null;
+    return h(href ? 'a' : 'div', { class: 'day-line' + (warn ? ' warnc' : ''), href }, h('span', { class: 'grow' }, label), h('b', null, value),
+      href ? icon('back', 'flip') : null);
+  }
+  function card(title, rows, empty) {
+    const list = rows.filter(Boolean);
+    return h('section', { class: 'card' }, h('h2', null, title), list.length ? list : h('p', { class: 'small muted' }, empty));
+  }
+
+  function draw(d) {
+    const isToday = d.day === d.today;
+    const s = d.sales, ex = s.exhibition;
+    const pieces = s.website.pieces + s.typed.pieces + s.shop + (ex ? ex.pieces : 0);
+    const fmt = new Date(d.day + 'T00:00:00Z').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    put(out,
+      h('section', { class: 'card' },
+        h('div', { class: 'row between wrap gap' },
+          h('h2', null, isToday ? 'Today' : fmt),
+          h('div', { class: 'row gap' },
+            h('button', { class: 'btn small', 'aria-label': 'Day before', onclick: () => { st.day = shiftDay(d.day, -1); load(); } }, icon('back')),
+            h('input', { class: 'input date-in', type: 'date', value: d.day, max: d.today, 'aria-label': 'Day', onchange: (e) => { st.day = e.target.value; load(); } }),
+            h('button', { class: 'btn small', 'aria-label': 'Next day', disabled: isToday, onclick: () => { st.day = shiftDay(d.day, 1); load(); } }, icon('back', 'flip')))),
+        isToday ? h('p', { class: 'small muted' }, fmt, '. Open this page again later for the latest numbers.') : null,
+        h('div', { class: 'tiles' },
+          tile('Pieces sold', pieces), tile('Website orders', s.website.orders), tile('WhatsApp / IG orders', s.typed.orders),
+          tile('Exhibition taken in', money(ex ? ex.paid : 0)))),
+      h('div', { class: 'two-col' },
+        h('div', null,
+          card('Sales', [
+            line('Website: ' + s.website.orders + (s.website.orders === 1 ? ' order' : ' orders'), s.website.orders ? s.website.pieces + ' pcs' : 0, '#orders'),
+            line('WhatsApp / Instagram: ' + s.typed.orders + (s.typed.orders === 1 ? ' order' : ' orders'), s.typed.orders ? s.typed.pieces + ' pcs' : 0, '#orders'),
+            line('Shop sales', s.shop ? s.shop + ' pcs' : 0),
+            ex ? line('Exhibition: ' + ex.bills + (ex.bills === 1 ? ' bill' : ' bills'), ex.pieces + ' pcs', '#sell') : null,
+            ex ? h('div', { class: 'day-sub small' }, ['Cash', 'UPI', 'Card', 'Mixed'].filter((k) => ex.by[k]).map((k) => k + ' ' + money(ex.by[k])).join(' · ') || 'Nothing paid',
+              ex.credit ? ' · credit notes ' + money(ex.credit) : '', ex.discount ? ' · discounts ' + money(ex.discount) : '',
+              ex.cancelled ? ' · ' + ex.cancelled + ' cancelled' : '') : null,
+          ], 'Nothing sold on this day.'),
+          card(isToday ? 'Orders right now' : 'Orders (as they are now)', [
+            line('To pack', d.orders.toPack, '#orders'),
+            line('Packed, waiting for tracking', d.orders.waiting, '#orders'),
+            line('Not marked shipped on the website', d.orders.notShipped, '#orders', true),
+            line('Orders with a piece not in hand', d.orders.notInHand, '#orders', true),
+            line('Sent on this day', d.orders.sent),
+            line('Cancelled on this day', d.orders.cancelled),
+          ], 'No orders waiting.'),
+          card('Credit notes', [
+            line('Given', d.credit.given ? d.credit.given + ' · ' + money(d.credit.givenAmount) : 0, '#credit'),
+            line('Used', d.credit.used ? money(d.credit.used) : 0, '#credit'),
+            line('Running out in ' + d.credit.soonDays + ' days (remind them)', d.credit.soon ? d.credit.soon + ' · ' + money(d.credit.soonAmount) : 0, '#credit', true),
+          ], 'None given or used.')),
+        h('div', null,
+          card('Stock', [
+            line('Received', d.stock.received), line('From tailors', d.stock.fromTailor), line('Returns, good', d.stock.returns),
+            line('Returns, damaged', d.stock.returnsDamaged, null, true), line('Marked damaged', d.stock.damaged, null, true),
+            line('Damaged written off', d.stock.writtenOff), line('Moves between places', d.stock.moved),
+            line('Hand corrections', d.stock.corrections, '#reports/changes'), line('Stock counts saved', d.stock.counts),
+            line('Website updates that failed', d.websiteErrors, can('website:retry') ? '#admin' : null, true),
+          ], 'No stock changes on this day.'),
+          card('Tailors', [
+            line('Pieces still with tailors', d.tailor.pending, can('tailor:view') ? '#tailors' : null),
+            line('Came back on this day', d.tailor.back),
+          ], 'Nothing with the tailors.'),
+          d.people.length ? card('Who did what', d.people.map((p) => line(String(p.user).split('@')[0], p.changes + (p.changes === 1 ? ' change' : ' changes')))) : null)));
+  }
+
+  load();
+  return null;
 }
 
 /* ------------------------------------------------------------------ sales: what sold, best first */
@@ -53,7 +150,7 @@ function salesReport(view) {
         field('From', h('input', { class: 'input', type: 'date', value: st.from, onchange: (e) => { st.from = e.target.value; remember('rsales', st); load(); } })),
         field('To', h('input', { class: 'input', type: 'date', value: st.to, onchange: (e) => { st.to = e.target.value; remember('rsales', st); load(); } }))) : null,
       h('p', { class: 'small muted' }, from === to ? from : from + ' to ' + to,
-        ' · website pieces count when the order came in, shop sales and other orders when scanned out.'));
+        ' · website and typed-in orders count when they came in, exhibition bills when saved, shop sales when scanned out.'));
   }
 
   let seq = 0;
@@ -75,8 +172,8 @@ function salesReport(view) {
     const design = (pid) => catalog.designs.get(String(pid));
     put(out,
       h('div', { class: 'tiles' },
-        tile('Pieces sold', t.pieces), tile('Website', t.online), tile('Shop', t.shop), tile('Other orders', t.other),
-        tile('Returns', t.returns), tile('At website price', money(Math.round(t.value)))),
+        tile('Pieces sold', t.pieces), tile('Website', t.online), tile('Shop', t.shop), tile('Exhibition', t.event || 0),
+        tile('WhatsApp / IG and other orders', t.other), tile('Returns', t.returns), tile('At website price', money(Math.round(t.value)))),
       t.pieces ? null : h('div', { class: 'card empty' }, icon('chart', 'big'), h('p', null, 'Nothing sold in these days.')),
       r.topDesigns.length ? h('section', { class: 'card' },
         h('h2', null, 'Best designs'),
@@ -258,7 +355,7 @@ function changesReport(view) {
       h('div', { class: 'card flush' }, historyTable(rows.slice(0, 400).map((r) => ({ ...r, canUndo: r.canUndo && mayUndo(r) })), { onUndo: undo })));
   }
 
-  /** Admins undo any latest change; everyone else their own, for a few minutes. */
+  /** Admins and Editors undo any latest change; everyone else their own, for a few minutes. */
   function mayUndo(r) {
     if (can('undo')) return true;
     const t = Date.parse(String(r.time).replace(' ', 'T') + '+05:30');

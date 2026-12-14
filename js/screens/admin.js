@@ -6,28 +6,29 @@ import { S, can } from '../state.js';
 import { field, seg } from './scan.js';
 
 const ROLES = {
-  Admin: 'Everything: people and roles, rename approvals, undo of any change, settings, website link.',
-  Editor: 'All scanning, damaged pieces, hand corrections, orders, tailors, stickers, reports and history.',
+  Admin: 'Everything, and the only role that adds people, changes roles, settings and the website keys.',
+  Editor: 'Everything else: all scanning and changes, undo of any change, orders, credit notes (cancel too), rename approvals, website check, tailors, stickers, reports.',
   Tailor: 'Sees what to make and their list; scans finished pieces in.',
   Scanner: 'Scans pieces in and out, packs website orders and counts stock. Sees name, size, colour, photo and price, not stock numbers.',
 };
 
+/** Who sees the Admin tab: Admins, and Editors for the parts they may use. */
+export function canAdminTab() {
+  return can('users') || can('website:check') || can('renames:decide') || can('adminlog') || can('codes');
+}
+
 export function renderAdmin(view) {
-  const renames = h('section', { class: 'card' });
-  const website = h('section', { class: 'card' });
-  const check = h('section', { class: 'card' });
-  const orders = h('section', { class: 'card' });
-  const people = h('section', { class: 'card' });
-  const more = h('section', { class: 'card' });
-  const safety = h('section', { class: 'card' });
-  put(view, h('div', { class: 'two-col' }, h('div', null, renames, website, check, orders), h('div', null, people, more, safety)));
-  drawRenames(renames);
-  drawWebsite(website);
-  drawCheck(check);
-  drawOrders(orders);
-  drawPeople(people);
-  drawMore(more);
-  drawSafety(safety);
+  const box = (show, draw) => {
+    if (!show) return null;
+    const el = h('section', { class: 'card' });
+    draw(el);
+    return el;
+  };
+  // Editors see everything here except people, settings and the Shopify keys.
+  const left = [box(can('renames:view'), drawRenames), box(can('website:retry') || can('settings'), drawWebsite),
+    box(can('website:check'), drawCheck), box(can('settings'), drawOrders)];
+  const right = [box(can('users'), drawPeople), box(can('codes') || can('settings'), drawMore), box(can('users') || can('adminlog'), drawSafety)];
+  put(view, h('div', { class: 'two-col' }, h('div', null, left), h('div', null, right)));
   return null;
 }
 
@@ -92,7 +93,7 @@ async function drawWebsite(box) {
     h('h2', null, 'Website stock'),
     h('p', null, S.me.website ? h('span', { class: 'ok' }, icon('check'), ' Connected: website stock changes with every scan.')
       : h('span', { class: 'error' }, icon('warn'), ' Not connected yet. Stock changes are kept in the sheet; after connecting, run the Website check below to bring the website in line.')),
-    connectForm(box),
+    can('settings') ? connectForm(box) : S.me.website ? null : h('p', { class: 'small muted' }, 'An Admin connects the website.'),
     bad.length ? [
       h('p', null, bad.length + ' change(s) did not reach the website.'),
       h('ul', { class: 'plain small' }, bad.slice(0, 30).map((r) => h('li', null, h('span', { class: 'mono' }, r.code), ' ', r.change > 0 ? '+' + r.change : r.change, ' · ',
@@ -232,14 +233,14 @@ function drawSafety(box) {
       h('li', null, 'Keep the master sheet shared with the owner only (General access: ', h('b', null, 'Restricted'), '). Staff never need the sheet: they use STOCKSHELF.'),
       h('li', null, 'Turn on 2-step verification for every Google account that owns or edits the sheets, and for GitHub.'),
       v ? h('li', null, 'Website link uses Shopify version ', h('b', null, v.version), '. Shopify keeps it working until about ', h('b', null, v.until), ': update it before then.') : null),
-    h('button', { class: 'btn danger', onclick: async () => {
+    can('users') ? h('button', { class: 'btn danger', onclick: async () => {
       const ok = await dialog('Sign everyone out?', h('p', null, 'Everyone, you included, must sign in with Google again. Use this if a phone is lost or someone left.'),
         [{ label: 'Sign everyone out', value: true, kind: 'danger' }, { label: 'Cancel', value: false }]);
       if (!ok) return;
       try { await call('signOutEveryone', {}); toast('Everyone is signed out.', 'ok'); } catch (e) { toast(e.message, 'error'); }
-    } }, icon('logout'), 'Sign everyone out'),
-    h('hr'),
-    h('details', { ontoggle: (e) => { if (e.target.open) loadLog(); } }, h('summary', null, 'Admin log: who changed settings, people and the website'), logBox));
+    } }, icon('logout'), 'Sign everyone out') : null,
+    can('adminlog') ? [h('hr'),
+      h('details', { ontoggle: (e) => { if (e.target.open) loadLog(); } }, h('summary', null, 'Admin log: who changed settings, people, the website and credit notes'), logBox)] : null);
 
   async function loadLog() {
     put(logBox, h('p', { class: 'muted' }, 'Loading…'));
@@ -315,15 +316,15 @@ function drawMore(box) {
       } catch (err) { toast(err.message, 'error'); }
       e.target.disabled = false;
     } }, icon('sync'), 'Check for new products'),
-    h('hr'),
-    field('New designs with no "pre order" or "ready to ship" in the name or tags count as',
-      seg(['Ready to ship', 'Pre-order'], def, async (v) => {
-        try {
-          S.me.settings = await call('settingsSave', { values: { 'Default design type': v } });
-          toast('Saved. This applies to designs added from now on; change older ones in Find.', 'ok');
-          drawMore(box);
-        } catch (e) { toast(e.message, 'error'); }
-      })),
+    can('settings') ? [h('hr'),
+      field('New designs with no "pre order" or "ready to ship" in the name or tags count as',
+        seg(['Ready to ship', 'Pre-order'], def, async (v) => {
+          try {
+            S.me.settings = await call('settingsSave', { values: { 'Default design type': v } });
+            toast('Saved. This applies to designs added from now on; change older ones in Find.', 'ok');
+            drawMore(box);
+          } catch (e) { toast(e.message, 'error'); }
+        }))] : null,
     h('p', { class: 'help' }, 'To change one design, open it in Find and tap its type.'),
     h('hr'),
     h('p', { class: 'small muted' }, 'Everything STOCKSHELF knows is in the master product sheet, in the tabs whose names start with SS_. That sheet is the only copy.'));

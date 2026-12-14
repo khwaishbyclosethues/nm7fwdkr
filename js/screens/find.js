@@ -1,7 +1,8 @@
 // Find: search designs by number, name, code or colour; open a design to see every size, its code and stock.
-import { h, put, clear, icon, proofMark, money, designNo, shopifyImg, debounce, toast, dialog } from '../ui.js';
+import { h, put, clear, icon, proofMark, money, designNo, shopifyImg, debounce, toast, dialog, uuid } from '../ui.js';
 import { catalog, call } from '../api.js';
-import { S, can, go, recall, remember } from '../state.js';
+import { S, ACTIONS, can, canMove, go, recall, remember } from '../state.js';
+import { seg, field } from './scan.js';
 import { typeBadge, priceLine, showHistory } from '../components.js';
 import { addToLabels } from './labels.js';
 
@@ -86,7 +87,7 @@ function renderDesign(view, productId) {
       h('thead', null, h('tr', null, h('th', null, 'Size'), h('th', null, 'Code'), h('th', { class: 'num' }, 'Price'),
         seeStock ? [h('th', { class: 'num' }, 'CP Tank'), h('th', { class: 'num' }, 'Kolkata'), h('th', { class: 'num' }, 'Total'),
           anyDamaged ? h('th', { class: 'num' }, 'Damaged') : null, h('th', null, '')] : null,
-        can('history') ? h('th', null, '') : null)),
+        can('history') || HAND.some(canMove) ? h('th', null, '') : null)),
       h('tbody', null, sizes.sort((a, b) => rank(a.size) - rank(b.size)).map((s) => h('tr', { class: s.onWebsite === 0 ? 'muted' : '' },
         h('td', null, h('span', { class: 'size-pill' }, s.size)),
         h('td', { class: 'mono' }, s.code, s.onWebsite === 0 ? h('div', { class: 'small' }, 'not on website') : null),
@@ -94,7 +95,9 @@ function renderDesign(view, productId) {
         seeStock ? [h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
           anyDamaged ? h('td', { class: 'num warnc' }, s.damaged || '') : null,
           h('td', null, proofMark(s.proof), s.placeholder > 0 ? h('span', { class: 'small muted', title: 'Kept on the website so customers can still order' }, ' +' + s.placeholder + ' on website') : null)] : null,
-        can('history') ? h('td', null, h('button', { class: 'btn small', onclick: () => showHistory(s.code) }, 'History')) : null)))))));
+        can('history') || HAND.some(canMove) ? h('td', null, h('div', { class: 'row gap nowrap' },
+          HAND.some(canMove) ? h('button', { class: 'btn small', onclick: () => changeBySize(s, () => renderDesign(view, productId)) }, 'Change') : null,
+          can('history') ? h('button', { class: 'btn small', onclick: () => showHistory(s.code) }, 'History') : null)) : null)))))));
 
   put(view, 
     h('a', { href: '#find', class: 'back' }, icon('back'), 'All designs'),
@@ -123,6 +126,67 @@ function renderDesign(view, productId) {
   };
   window.scrollTo(0, 0);
   return () => { S.codeHandler = null; };
+}
+
+// What can be changed by hand from Find, without scanning (a stock count is done by scanning, in Scan).
+const HAND = ['RECEIVE', 'TAILOR_IN', 'RETURN', 'REPAIRED', 'SALE', 'PACK', 'EXCHANGE_OUT', 'DAMAGE', 'TRANSFER', 'ADJUST', 'WRITE_OFF'];
+
+/** Add or take off pieces of one size, or move them between CP Tank and Kolkata, without a code. Marked as a hand change. */
+async function changeBySize(s, redraw) {
+  const allowed = HAND.filter(canMove);
+  const locs = S.me.locations;
+  const seeStock = can('stock:view');
+  const st = { action: allowed.includes(recall('findChange', '')) ? recall('findChange', '') : allowed[0], location: locs[0], toLocation: locs[1],
+    qty: 1, counted: '', damaged: false, note: '' };
+  const body = h('div', { class: 'hand-change' });
+  const where = (l) => (seeStock ? l + ' (' + (l === locs[0] ? s.cp : s.kol) + ')' : l);
+  function draw() {
+    const a = ACTIONS[st.action];
+    if (st.action === 'ADJUST' && st.counted === '' && seeStock) st.counted = st.location === locs[0] ? s.cp : s.kol;
+    put(body,
+      h('p', { class: 'small' }, h('span', { class: 'size-pill' }, s.size || '?'), ' ', s.colour || '', ' ', h('span', { class: 'mono' }, s.code),
+        seeStock ? h('span', { class: 'muted' }, ' · CP Tank ', s.cp, ' · Kolkata ', s.kol, s.damaged ? ' · damaged ' + s.damaged : '') : null),
+      field('What happened', h('select', { class: 'input', onchange: (e) => { st.action = e.target.value; st.counted = ''; remember('findChange', st.action); draw(); } },
+        allowed.map((x) => h('option', { value: x, selected: x === st.action }, ACTIONS[x].label)))),
+      h('p', { class: 'help' }, a.help),
+      st.action === 'TRANSFER' ? h('div', { class: 'row gap wrap' },
+        field('From', seg(locs, st.location, (v) => { st.location = v; st.toLocation = locs.find((l) => l !== v); draw(); }, locs.map(where))),
+        field('To', seg(locs, st.toLocation, (v) => { st.toLocation = v; st.location = locs.find((l) => l !== v); draw(); })))
+        : st.action === 'WRITE_OFF' ? null
+          : field('Place', seg(locs, st.location, (v) => { st.location = v; st.counted = ''; draw(); }, locs.map(where))),
+      st.action === 'RETURN' ? field('The piece is', seg(['good', 'damaged'], st.damaged ? 'damaged' : 'good', (v) => { st.damaged = v === 'damaged'; draw(); },
+        ['Good: back on the shelf', 'Damaged: keep aside'])) : null,
+      st.action === 'ADJUST'
+        ? field('Pieces at ' + st.location + ' now', h('input', { class: 'input big-num', type: 'number', min: 0, max: 5000, inputmode: 'numeric', value: st.counted,
+          oninput: (e) => { st.counted = e.target.value; } }))
+        : field(a.dir > 0 ? 'Pieces added' : a.dir < 0 ? 'Pieces taken off' : 'Pieces', h('input', { class: 'input big-num', type: 'number', min: 1, max: 500,
+          inputmode: 'numeric', value: st.qty, oninput: (e) => { st.qty = e.target.value; } })),
+      field('Note (optional)', h('input', { class: 'input', maxlength: 200, value: st.note, placeholder: st.action === 'PACK' ? 'Order no. or customer' : '',
+        oninput: (e) => { st.note = e.target.value; } })),
+      h('p', { class: 'small muted' }, 'Saved as a hand change ', proofMark('manual'), '. The website count follows, as with a scan.'));
+  }
+  draw();
+  const clientId = uuid();
+  for (;;) {
+    const save = await dialog('Change ' + s.code, body, [{ label: 'Save', value: true, kind: 'primary' }, { label: 'Cancel', value: false }]);
+    if (!save) return;
+    try {
+      const p = { code: s.code, action: st.action, location: st.location, method: 'manual', note: st.note.trim(), clientId };
+      if (st.action === 'TRANSFER') p.toLocation = st.toLocation;
+      if (st.action === 'RETURN') p.damaged = st.damaged;
+      if (st.action === 'PACK') p.orderSource = 'Other';
+      if (st.action === 'ADJUST') p.counted = Number(st.counted); else p.qty = Number(st.qty);
+      const res = await call('move', p);
+      catalog.update(res);
+      const web = (res.moves || []).map((m) => m.website).filter((w) => w && w !== 'no change');
+      toast(ACTIONS[st.action].label + ' saved for ' + s.code + (web.length ? ' · website ' + web.join(', ') : '') +
+        (res.forOrders ? ' · given to waiting online orders' : ''), 'ok');
+      redraw();
+      return;
+    } catch (e) {
+      toast(e.message, 'error'); // the box opens again with what was typed
+    }
+  }
 }
 
 async function setType(d, type, view) {

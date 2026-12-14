@@ -7,10 +7,11 @@ import { renderScan, stopCamera } from './screens/scan.js';
 import { renderFind } from './screens/find.js';
 import { renderOrders } from './screens/orders.js';
 import { renderCredit } from './screens/credit.js';
+import { renderSell } from './screens/sell.js';
 import { renderTailors } from './screens/tailors.js';
 import { renderLabels } from './screens/labels.js';
 import { renderReports } from './screens/reports.js';
-import { renderAdmin } from './screens/admin.js';
+import { renderAdmin, canAdminTab } from './screens/admin.js';
 
 const CFG = window.STOCKSHELF || {};
 const root = document.getElementById('app');
@@ -87,7 +88,7 @@ function tabsFor() {
   if (can('tailor:view') && S.me.role !== 'Tailor') t.push(['tailors', 'Tailors', 'needle']);
   if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
   if (can('reports')) t.push(['reports', 'Reports', 'chart']);
-  if (can('users')) t.push(['admin', 'Admin', 'gear']);
+  if (canAdminTab()) t.push(['admin', 'Admin', 'gear']);
   return t;
 }
 
@@ -142,9 +143,9 @@ async function userMenu() {
 
 /* ------------------------------------------------------------------ screens */
 
-/** The tab a screen sits under: credit notes are part of Orders. */
+/** The tab a screen sits under: credit notes are part of Orders, the exhibition sale part of Scan. */
 function tabOf(screen) {
-  return screen === 'credit' ? 'orders' : screen;
+  return screen === 'credit' ? 'orders' : screen === 'sell' ? 'scan' : screen;
 }
 
 function route() {
@@ -154,6 +155,7 @@ function route() {
   const tabs = tabsFor().map((t) => t[0]);
   let [screen, arg] = (location.hash.slice(1) || '').split('/');
   if (screen === 'credit' && !can('credit')) screen = '';
+  if (screen === 'sell' && !can('sell')) screen = '';
   if (!tabs.includes(tabOf(screen))) { screen = tabs[0]; arg = undefined; }
   if (screen === 'orders' && !can('orders')) screen = 'credit';
   if ((location.hash.slice(1) || '').split('/')[0] !== screen) history.replaceState(null, '', '#' + screen + (arg ? '/' + arg : ''));
@@ -167,6 +169,7 @@ function route() {
   else if (screen === 'find') cleanup = renderFind(view, arg);
   else if (screen === 'orders') cleanup = renderOrders(view, arg);
   else if (screen === 'credit') cleanup = renderCredit(view, arg);
+  else if (screen === 'sell') cleanup = renderSell(view);
   else if (screen === 'tailors') cleanup = renderTailors(view);
   else if (screen === 'stickers') cleanup = renderLabels(view);
   else if (screen === 'reports') cleanup = renderReports(view, arg);

@@ -1,12 +1,13 @@
 // Orders: website orders to pack. Each order's pieces came off CP Tank the moment it arrived. Packers
 // scan every piece into the parcel and then the India Post barcode; when all pieces are packed and the
 // number is known, STOCKSHELF marks the order shipped on the website and the customer gets an email.
-import { h, put, icon, toast, dialog, beep, shopifyImg, uuid } from '../ui.js';
+import { h, put, icon, toast, dialog, beep, shopifyImg, uuid, money } from '../ui.js';
 import { call, catalog } from '../api.js';
 import { S, can, go, recall, remember } from '../state.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
-import { seg } from './scan.js';
+import { seg, field } from './scan.js';
 import { ordersSwitch } from './credit.js';
+import { renderNewOrder } from './typed-order.js';
 
 const IP_NUMBER = /^[A-Z]{2}\d{9}[A-Z]{2}$/;
 const STATE_CLASS = {
@@ -19,6 +20,12 @@ function stopCam() { if (cam) cam.stop(); }
 let lastData = null; // the list from the last visit, shown at once while a fresh one loads
 
 export function renderOrders(view, openId) {
+  if (openId === 'new') {
+    return renderNewOrder(view, (o) => {
+      if (lastData) { lastData.orders = lastData.orders.filter((x) => x.id !== o.id).concat([o]); }
+      go('orders/' + o.id);
+    });
+  }
   const st = { data: lastData, filter: recall('ordersFilter', 'pack'), busy: false };
   const head = h('section', { class: 'card' });
   const body = h('div');
@@ -63,9 +70,11 @@ export function renderOrders(view, openId) {
     const synced = d.synced ? new Date(d.synced).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'not yet';
     const btn = h('button', { class: 'btn small', onclick: async () => { btn.disabled = true; await load(true); } }, icon('sync'), 'Check for new orders');
     put(head,
-      h('div', { class: 'row between wrap' }, h('h2', null, 'Website orders'), btn),
-      h('p', { class: 'help' }, 'Each order\'s pieces come off CP Tank as soon as it is placed. Scan every piece into the parcel, then the India Post barcode. ',
-        'When everything is packed and the number is known, the order is marked shipped on the website and the customer gets an email.'),
+      h('div', { class: 'row between wrap gap' }, h('h2', null, 'Orders'), h('div', { class: 'row gap wrap' },
+        h('a', { class: 'btn small primary', href: '#orders/new' }, '+ WhatsApp / Instagram order'), btn)),
+      h('p', { class: 'help' }, 'A website order\'s pieces come off CP Tank as soon as it is placed. Scan every piece into the parcel, then the India Post barcode. ',
+        'When everything is packed and the number is known, the order is marked shipped on the website and the customer gets an email. ',
+        'WhatsApp and Instagram orders are typed in with the button above and packed the same way.'),
       h('p', { class: 'small muted' }, 'Orders from ', d.from || '—', ' · last checked ', synced, ' (every 5 minutes by itself)'),
       d.connected ? null : h('p', { class: 'small error' }, icon('warn'), ' The website is not connected, so no orders come in. An Admin connects it in Admin → Website.'),
       d.barcode ? null : h('p', { class: 'small warnc' }, icon('warn'), ' The Barcode sheet is not linked (Admin → Online orders), so India Post numbers must be scanned or typed here.'));
@@ -109,8 +118,9 @@ export function renderOrders(view, openId) {
     const missing = o.lines.some((l) => l.status === 'Open' && l.missing > 0);
     const kol = o.lines.some((l) => l.status === 'Open' && l.toPackKol > 0);
     return h('a', { class: 'card order-tile', href: '#orders/' + o.id },
-      h('div', { class: 'row between' }, h('b', { class: 'order-name' }, o.name), stateBadge(o.state)),
-      o.customer ? h('div', { class: 'small' }, o.customer.name, ' · ', o.customer.city, ' ', o.customer.pin, ' · ', h('b', null, o.customer.pay)) : null,
+      h('div', { class: 'row between' }, h('b', { class: 'order-name' }, o.name, o.typed ? h('span', { class: 'badge badge-src' }, o.source) : null), stateBadge(o.state)),
+      o.customer ? h('div', { class: 'small' }, o.customer.name, ' · ', o.typed ? o.customer.phone || 'no phone' : o.customer.city + ' ' + o.customer.pin,
+        ' · ', h('b', null, o.customer.pay)) : null,
       h('div', { class: 'small muted' }, String(o.created).slice(0, 16), ' · ', pieces, pieces === 1 ? ' piece' : ' pieces',
         o.state === 'To pack' ? ' · ' + packed + ' packed' : '', o.tracking ? ' · ' + o.tracking : ''),
       h('div', { class: 'thumbs' }, o.lines.map((l) => thumb(l.code))),
@@ -164,20 +174,26 @@ export function renderOrders(view, openId) {
       remember('camOn', false);
     }
 
-    const trackInput = h('input', { class: 'input mono', placeholder: 'EM123456789IN', value: '', autocapitalize: 'characters', 'aria-label': 'India Post number' });
+    const trackInput = h('input', { class: 'input mono', placeholder: o.typed ? 'Courier tracking number' : 'EM123456789IN', value: '', autocapitalize: 'characters',
+      'aria-label': o.typed ? 'Tracking number' : 'India Post number' });
     const trackBox = h('div', { class: 'track' },
       o.tracking
         ? h('div', null, h('div', { class: 'row gap wrap' }, icon('truck'), h('b', { class: 'mono' }, o.tracking),
           h('span', { class: 'small muted' }, o.trackingHow)),
         o.event ? h('div', { class: 'small' }, 'India Post: ', o.event) : null,
         open ? h('button', { class: 'btn small ghost', onclick: () => setTracking('', 'manual') }, 'Remove number') : null)
-        : open ? h('div', null, h('p', { class: 'small muted' }, 'No India Post number yet. Scan the barcode on the parcel or type it.',
-          st.data.barcode ? ' It is also picked up from the Barcode sheet once the parcel is booked.' : ''),
+        : open ? h('div', null, h('p', { class: 'small muted' }, o.typed ? 'No tracking number yet. Scan the India Post barcode or type any courier\'s number. Given by hand? Use "Handed over" once packed.'
+          : 'No India Post number yet. Scan the barcode on the parcel or type it.',
+          !o.typed && st.data.barcode ? ' It is also picked up from the Barcode sheet once the parcel is booked.' : ''),
         h('div', { class: 'row gap' }, trackInput, h('button', { class: 'btn', onclick: () => setTracking(trackInput.value, 'typed') }, 'Save'))) : null);
 
-    const manage = can('orders:manage') ? h('div', { class: 'row gap wrap' },
-      o.state === 'To pack' ? h('button', { class: 'btn small', onclick: markPacked }, 'Mark packed without scanning') : null,
-      o.state === 'Not marked shipped' ? h('button', { class: 'btn small primary', onclick: fulfil }, icon('sync'), 'Try marking shipped again') : null) : null;
+    const packedAny = o.lines.some((l) => l.status === 'Open' && l.packed > 0);
+    const canCancel = o.typed && open && (can('orders:manage') || (!packedAny && String(o.by).toLowerCase() === S.me.email.toLowerCase()));
+    const manage = h('div', { class: 'row gap wrap' },
+      can('orders:manage') && o.state === 'To pack' ? h('button', { class: 'btn small', onclick: markPacked }, 'Mark packed without scanning') : null,
+      can('orders:manage') && o.state === 'Not marked shipped' ? h('button', { class: 'btn small primary', onclick: fulfil }, icon('sync'), 'Try marking shipped again') : null,
+      o.typed && open && o.state !== 'To pack' ? h('button', { class: 'btn small primary', onclick: handOver }, icon('check'), 'Handed over') : null,
+      canCancel ? h('button', { class: 'btn small ghost danger-text', onclick: cancelTyped }, 'Cancel order') : null);
 
     put(body,
       h('a', { href: '#orders', class: 'back' }, icon('back'), 'All orders'),
@@ -185,14 +201,22 @@ export function renderOrders(view, openId) {
         h('div', { class: 'scan-left' },
           h('section', { class: 'card' },
             h('div', { class: 'row between' }, h('h2', { class: 'order-name big' }, o.name), stateBadge(o.state)),
-            h('div', { class: 'small muted' }, 'Ordered ', String(o.created).slice(0, 16)),
-            o.customer ? h('div', { class: 'customer' },
+            h('div', { class: 'small muted' }, o.typed ? o.source + ' order typed in ' : 'Ordered ', String(o.created).slice(0, 16),
+              o.typed && o.by ? ' by ' + String(o.by).split('@')[0] : ''),
+            o.typed && o.customer ? h('div', { class: 'customer' },
+              h('div', null, h('b', null, o.customer.name)),
+              o.customer.phone ? h('div', null, h('a', { href: 'https://wa.me/' + (o.customer.phone.length === 10 ? '91' : '') + o.customer.phone, target: '_blank', rel: 'noopener noreferrer' },
+                'WhatsApp ', o.customer.phone)) : null,
+              h('div', { class: o.customer.pay.startsWith('COD') ? 'cod' : 'small muted' }, o.customer.pay),
+              o.credit ? h('div', { class: 'small' }, 'Credit note ', h('span', { class: 'mono' }, o.credit.code), ': ', money(o.credit.amount), ' used') : null)
+            : o.customer ? h('div', { class: 'customer' },
               h('div', null, h('b', null, o.customer.name)),
               h('div', null, o.customer.city, ' ', o.customer.pin),
               h('div', { class: o.customer.pay.startsWith('COD') ? 'cod' : 'small muted' }, o.customer.pay))
               : h('p', { class: 'small muted' }, 'Customer details come from the Barcode sheet.'),
-            o.state === 'Shipped' ? h('p', { class: 'ok' }, icon('check'), ' Marked shipped on the website; the customer got an email. ',
+            o.state === 'Shipped' ? h('p', { class: 'ok' }, icon('check'), o.typed ? ' Sent. ' : ' Marked shipped on the website; the customer got an email. ',
               h('span', { class: 'small muted' }, o.fulfilled)) : null,
+            o.typed && o.lines[0] && o.lines[0].note && o.state !== 'Cancelled' && !/not in hand/.test(o.lines[0].note) ? h('p', { class: 'small' }, 'Note: ', o.lines[0].note) : null,
             o.state === 'Not marked shipped' ? h('p', { class: 'error small' }, icon('warn'), ' The website did not accept it: ', o.fulfilled.replace(/^error: /, '')) : null,
             trackBox, manage),
           open ? h('section', { class: 'card cam-card' },
@@ -225,7 +249,7 @@ export function renderOrders(view, openId) {
       beep(true);
       replace(n);
       if (okText) toast(typeof okText === 'function' ? okText(n) : okText, 'ok');
-      if (n.state === 'Shipped') toast(n.name + ' is marked shipped. The customer gets an email.', 'ok');
+      if (n.state === 'Shipped') toast(n.typed ? n.name + ' is done.' : n.name + ' is marked shipped. The customer gets an email.', 'ok');
       draw();
       return n;
     } catch (e) {
@@ -252,6 +276,30 @@ export function renderOrders(view, openId) {
   function fulfil() {
     const o = find(openId);
     act('orderFulfil', { orderId: o.id });
+  }
+
+  async function handOver() {
+    const o = find(openId);
+    const how = h('input', { class: 'input', maxlength: 80, value: 'Handed over', 'aria-label': 'How it went' });
+    const ok = await dialog(o.name + ': sent without a tracking number?', h('div', null,
+      h('p', null, 'For a parcel given to the customer or a local courier. The order is closed.'), field('How it went', how)),
+    [{ label: 'Close the order', value: () => how.value.trim() || 'Handed over', kind: 'primary' }, { label: 'Cancel', value: null }]);
+    if (ok) act('orderHandOver', { orderId: o.id, how: ok });
+  }
+
+  async function cancelTyped() {
+    const o = find(openId);
+    const why = h('input', { class: 'input', maxlength: 200, placeholder: 'e.g. Customer cancelled', 'aria-label': 'Why' });
+    const packed = o.lines.some((l) => l.status === 'Open' && l.packed > 0);
+    const ok = await dialog('Cancel ' + o.name + '?', h('div', null,
+      h('p', null, 'Pieces not packed yet go back to their place and on the website.',
+        packed ? ' Pieces already packed must be taken out and scanned back in as a Return.' : '',
+        o.credit ? ' ' + money(o.credit.amount) + ' goes back on ' + o.credit.code + '.' : ''),
+      field('Why', why)), [{ label: 'Cancel the order', value: () => why.value.trim(), kind: 'danger' }, { label: 'Keep it', value: null }]);
+    if (ok === null) return;
+    if (!ok) { toast('Write why the order is cancelled.', 'error'); return; }
+    const n = await act('orderCancel', { orderId: o.id, why: ok }, o.name + ' cancelled.');
+    if (n) catalog.refresh().catch(() => {});
   }
 
   function lineRow(o, l) {

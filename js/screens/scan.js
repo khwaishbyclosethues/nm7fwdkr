@@ -5,6 +5,7 @@ import { catalog, queue, call } from '../api.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
 import { S, ACTIONS, ORDER_SOURCES, can, remember, recall } from '../state.js';
 import { productCard, locKey } from '../components.js';
+import { scanSwitch } from './sell.js';
 
 const sizes = (n) => n + (n === 1 ? ' size' : ' sizes');
 
@@ -42,7 +43,7 @@ export function renderScan(view, opts = {}) {
   const camBox = h('section', { class: 'card cam-card' });
   const middle = h('section', { class: 'scan-middle' });
   const recent = h('section', { class: 'card recent' });
-  put(view, h('div', { class: 'scan-grid' }, h('div', { class: 'scan-left' }, controls, camBox), h('div', { class: 'scan-right' }, middle, recent)));
+  put(view, scanSwitch('scan'), h('div', { class: 'scan-grid' }, h('div', { class: 'scan-left' }, controls, camBox), h('div', { class: 'scan-right' }, middle, recent)));
 
   /* ---------------------------------------------------------------- what is happening */
 
@@ -263,7 +264,7 @@ export function renderScan(view, opts = {}) {
   function showNotFound(code) {
     put(middle, h('div', { class: 'card notfound' },
       h('h3', null, icon('warn'), ' No size has the code ', h('span', { class: 'mono' }, code)),
-      h('p', null, 'Check the sticker. If this is a product added to the website today, it gets its code tonight; an Admin can also press "Check for new products" in Admin.'),
+      h('p', null, 'Check the sticker. If this is a product added to the website today, it gets its code tonight; an Admin or Editor can also press "Check for new products" in Admin.'),
       h('button', { class: 'btn', onclick: () => drawMiddle() }, 'OK')));
     requestAnimationFrame(() => middle.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
   }
@@ -516,7 +517,7 @@ export function renderScan(view, opts = {}) {
         r && r.forOrders ? h('div', { class: 'small ok' }, r.forOrders.map((o) => `${o.n} went to online order ${o.order} (it was waiting)`).join(' · '), '. Pack it in Orders.') : null,
         r && r.keptForOrders ? h('div', { class: 'small muted' }, `${r.keptForOrders} on the shelf is kept for online orders not packed yet, so it is not in the count.`) : null,
         r && r.tailor ? h('div', { class: 'small ok' }, `Ticked off ${r.tailor.tailor}'s list`, r.tailor.left ? ` · ${r.tailor.left} still to come` : ' · all back') : null,
-        webErr ? h('div', { class: 'small error' }, icon('warn'), ' Website not updated: ', webErr.website.replace(/^error: /, ''), '. An Admin can retry.') : null,
+        webErr ? h('div', { class: 'small error' }, icon('warn'), ' Website not updated: ', webErr.website.replace(/^error: /, ''), '. An Admin or Editor can retry it in Admin.') : null,
         r && r.renameRequested ? h('div', { class: 'small ok' }, 'Asked the Admin to rename this design to Ready to ship.') : null,
         it.status === 'waiting' && it.error ? h('div', { class: 'small warnc' }, 'STOCKSHELF was busy. Trying again by itself…') : null,
         it.status === 'error' ? h('div', { class: 'small error' }, it.error) : null),

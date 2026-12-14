@@ -8,7 +8,7 @@ import { seg } from './scan.js';
 
 const STATE_CLASS = { Open: 'badge-ready', Expired: 'badge-wait', Used: 'badge-off', Cancelled: 'badge-off' };
 const STATE_NAME = { Open: 'Open', Expired: 'Ran out', Used: 'Used up', Cancelled: 'Cancelled' };
-const FILTERS = { Open: 'Open', Expired: 'Ran out', Used: 'Used up', Cancelled: 'Cancelled', all: 'All' };
+const FILTERS = { Open: 'Open', Soon: 'Running out', Expired: 'Ran out', Used: 'Used up', Cancelled: 'Cancelled', all: 'All' };
 const MONTHS = [2, 3, 4, 6];
 const SHOP = 'Khwaish By Closet Hues';
 
@@ -18,8 +18,26 @@ let lastData = null; // the list from the last visit, shown at once while a fres
 export function ordersSwitch(cur) {
   if (!(can('orders') && can('credit'))) return null;
   return h('div', { class: 'tabs-inline' },
-    h('a', { href: '#orders', class: cur === 'orders' ? 'on' : '' }, 'Website orders'),
+    h('a', { href: '#orders', class: cur === 'orders' ? 'on' : '' }, 'Orders'),
     h('a', { href: '#credit', class: cur === 'credit' ? 'on' : '' }, 'Credit notes'));
+}
+
+/**
+ * Looks up a credit note for a bill or a typed order: {text, balance} when it can be used, or {error}.
+ */
+export async function creditCheck(code) {
+  const want = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^CN/, '');
+  if (!want) return null;
+  try {
+    const r = await call('creditList', {});
+    const c = r.notes.find((x) => x.code.replace(/^CN-/, '') === want);
+    if (!c) return { error: 'No credit note has this code.' };
+    if (c.state === 'Expired') return { error: c.code + ' ran out on ' + dayName(c.expires) + '. Extend it in Orders → Credit notes first.' };
+    if (c.state !== 'Open') return { error: c.code + ' is ' + (c.state === 'Used' ? 'used up' : c.state.toLowerCase()) + '.' };
+    return { code: c.code, balance: c.balance, text: c.code + ' · ' + money(c.balance) + ' left · valid till ' + dayName(c.expires) };
+  } catch (e) {
+    return { error: e.message };
+  }
 }
 
 /** "2027-02-14" → "14 Feb 2027". */
@@ -59,11 +77,21 @@ export function shareText(c) {
   return lines.join('\n');
 }
 
+/** The reminder sent when a credit note is close to its date. */
+export function reminderText(c) {
+  const left = c.daysLeft === 0 ? 'today is the last day' : c.daysLeft === 1 ? '1 day is left' : c.daysLeft + ' days are left';
+  return ['Hi ' + c.name + ',', '',
+    'A reminder from ' + SHOP + ': your credit note ' + c.code + ' still has ' + money(c.balance) + ' on it.',
+    'It is valid till ' + dayName(c.expires) + ' (' + left + ').', '',
+    'Send us the code on WhatsApp or Instagram with your next order to use it.',
+    '', 'Thank you,', SHOP].join('\n');
+}
+
 /** wa.me wants the number with its country code: Indian numbers are kept as 10 digits. */
-function waLink(c) {
+function waLink(c, text) {
   const digits = String(c.phone || '').replace(/\D/g, '');
   const to = digits.length === 10 ? '91' + digits : digits;
-  return 'https://wa.me/' + (to ? to : '') + '?text=' + encodeURIComponent(shareText(c));
+  return 'https://wa.me/' + (to ? to : '') + '?text=' + encodeURIComponent(text || shareText(c));
 }
 
 async function copyText(text) {
@@ -91,7 +119,8 @@ function field(label, input, hint) {
 }
 
 function lastIsUse(c) {
-  return / · Used ₹\d+ · /.test(c.history[c.history.length - 1] || '');
+  const money = c.history.filter((x) => !/ · Reminded · /.test(x));
+  return / · Used ₹\d+ · /.test(money[money.length - 1] || '');
 }
 
 function errText(e) {
@@ -153,8 +182,8 @@ export function renderCredit(view, arg) {
   function drawList() {
     const d = st.data;
     const s = d.summary;
-    const counts = { Open: 0, Expired: 0, Used: 0, Cancelled: 0, all: d.notes.length };
-    d.notes.forEach((c) => { counts[c.state] = (counts[c.state] || 0) + 1; });
+    const counts = { Open: 0, Soon: 0, Expired: 0, Used: 0, Cancelled: 0, all: d.notes.length };
+    d.notes.forEach((c) => { counts[c.state] = (counts[c.state] || 0) + 1; if (c.soon) counts.Soon++; });
     const search = h('input', { class: 'input search', type: 'search', placeholder: 'Search code, name, phone or order', value: st.q,
       'aria-label': 'Search credit notes', autocomplete: 'off', oninput: (e) => { st.q = e.target.value; drawItems(); } });
     const list = h('div');
@@ -170,8 +199,9 @@ export function renderCredit(view, arg) {
             || c.order.toLowerCase().includes(q)
             || c.item.toLowerCase().includes(q);
         }
-        return st.filter === 'all' || c.state === st.filter;
+        return st.filter === 'all' || (st.filter === 'Soon' ? c.soon : c.state === st.filter);
       });
+      if (!q && st.filter === 'Soon') shown.sort((a, b) => a.daysLeft - b.daysLeft);
       put(list, shown.length ? h('div', { class: 'order-list' }, shown.slice(0, 300).map(tile))
         : h('div', { class: 'card empty' }, icon('tag', 'big'), h('p', null, q ? 'No credit note matches.' : 'Nothing here.')));
     }
@@ -188,6 +218,10 @@ export function renderCredit(view, arg) {
           h('div', { class: 'small muted' }, s.expired, ' · can be extended')),
         h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, 'Given this month'), h('div', { class: 'tile-value' }, money(s.issuedMonth))),
         h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, 'Used this month'), h('div', { class: 'tile-value' }, money(s.usedMonth)))),
+      s.soon && st.filter !== 'Soon' ? h('button', { class: 'card soon-banner', onclick: () => { st.filter = 'Soon'; remember('creditFilter', 'Soon'); st.q = ''; drawList(); } },
+        icon('clock'), h('span', { class: 'grow' }, h('b', null, s.soon, s.soon === 1 ? ' credit note runs out' : ' credit notes run out', ' in the next ', s.soonDays, ' days'),
+          ' (', money(s.soonAmount), '). Remind the customers.'), icon('back', 'flip')) : null,
+      st.filter === 'Soon' ? h('p', { class: 'help' }, 'Open credit notes with ', s.soonDays, ' days or fewer left, the closest first. Open one to send a reminder on WhatsApp.') : null,
       search,
       h('div', { class: 'chips' }, Object.keys(FILTERS).map((k) => h('button', {
         class: 'chip' + (st.filter === k ? ' on' : ''),
@@ -206,7 +240,8 @@ export function renderCredit(view, arg) {
         h('span', { class: 'credit-amt' }, money(c.balance), c.used > 0 ? h('span', { class: 'small muted' }, ' left of ', money(c.amount)) : null),
         c.state === 'Open' ? h('span', { class: 'small ' + (left <= 14 ? 'warnc' : 'muted') }, left <= 14 ? (left === 0 ? 'Last day today' : left + (left === 1 ? ' day left' : ' days left')) : 'till ' + dayName(c.expires))
           : c.state === 'Expired' ? h('span', { class: 'small error' }, 'ran out ', dayName(c.expires)) : null),
-      c.item || c.order ? h('div', { class: 'small muted ellipsis' }, [c.order, c.item].filter(Boolean).join(' · ')) : null);
+      c.item || c.order ? h('div', { class: 'small muted ellipsis' }, [c.order, c.item].filter(Boolean).join(' · ')) : null,
+      c.reminded && c.state === 'Open' ? h('div', { class: 'small ok' }, icon('check'), ' Reminded ', dayName(c.reminded)) : null);
   }
 
   /* ---------------------------------------------------------------- one credit note */
@@ -235,6 +270,7 @@ export function renderCredit(view, arg) {
               c.state === 'Open' ? h('span', { class: 'small muted' }, ' · ', left === 0 ? 'last day today' : left + (left === 1 ? ' day left' : ' days left')) : null),
             c.state === 'Expired' ? h('p', { class: 'small' }, 'It can still be used after you extend it.') : null,
             h('div', { class: 'gap-top' }, actions)),
+          c.soon ? remindCard(c) : null,
           canShare ? h('section', { class: 'card' },
             h('h3', null, 'Send to the customer'),
             h('pre', { class: 'share-msg' }, msg),
@@ -261,6 +297,22 @@ export function renderCredit(view, arg) {
           h('section', { class: 'card' },
             h('h3', null, 'History'),
             h('ol', { class: 'credit-history' }, c.history.slice().reverse().map(histLine))))));
+  }
+
+  /** A reminder message for a note close to its date; sending it is noted in the history. */
+  function remindCard(c) {
+    const text = reminderText(c);
+    const noted = (how) => act('creditRemind', { code: c.code, how }).then((n) => { if (n) drawOne(n); });
+    return h('section', { class: 'card remind-card' },
+      h('h3', null, icon('clock'), ' Remind the customer'),
+      h('p', { class: 'small' }, c.daysLeft === 0 ? 'Today is the last day.' : c.daysLeft + (c.daysLeft === 1 ? ' day is left.' : ' days are left.'),
+        c.reminded ? h('span', { class: 'muted' }, ' Last reminded on ', dayName(c.reminded), '.') : h('span', { class: 'muted' }, ' Not reminded yet.')),
+      h('pre', { class: 'share-msg' }, text),
+      h('div', { class: 'row gap wrap' },
+        h('a', { class: 'btn primary', href: waLink(c, text), target: '_blank', rel: 'noopener noreferrer', onclick: () => { noted('WhatsApp'); } }, 'Send reminder on WhatsApp'),
+        h('button', { class: 'btn', onclick: async () => {
+          if (await copyText(text)) { toast('Reminder copied. Paste it in WhatsApp or Instagram.', 'ok'); noted('Copied'); } else toast('Could not copy. Select the message and copy it.', 'error');
+        } }, 'Copy reminder')));
   }
 
   function fact(label, value) {
@@ -291,7 +343,8 @@ export function renderCredit(view, arg) {
   }
 
   async function undoUse(c) {
-    const last = c.history[c.history.length - 1] || '';
+    const money = c.history.filter((x) => !/ · Reminded · /.test(x));
+    const last = money[money.length - 1] || '';
     const sure = await dialog('Undo the last use?', h('div', null, h('p', null, 'This puts the amount back on ', h('b', null, c.code), ':'),
       h('p', { class: 'small' }, last.split(' · ').slice(1, -1).join(' · '))),
     [{ label: 'Undo it', kind: 'primary', value: true }, { label: 'Keep it', value: false }]);
@@ -336,7 +389,7 @@ export function renderCredit(view, arg) {
     f.note.value = c.note;
     const ok = await dialog('Change ' + c.code, h('div', null,
       field('Customer name', f.name), field('Phone (WhatsApp)', f.phone), field('Order', f.order), field('Reason', f.reason), field('Note', f.note),
-      h('p', { class: 'small muted' }, 'The amount can\'t be changed. If it is wrong, an Admin cancels this one and you make a new one.')),
+      h('p', { class: 'small muted' }, 'The amount can\'t be changed. If it is wrong, an Admin or Editor cancels this one and you make a new one.')),
     [{ label: 'Save', kind: 'primary', value: () => Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value])) }, { label: 'Cancel', value: null }]);
     if (!ok) return;
     const n = await act('creditEdit', Object.assign({ code: c.code }, ok), 'Saved.');
