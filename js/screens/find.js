@@ -72,6 +72,7 @@ function renderDesign(view, productId) {
   const order = ['XXS', 'XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL', '4XL', '5XL', '6XL'];
   const rank = (z) => (order.indexOf(z) < 0 ? 99 : order.indexOf(z));
   const prices = d.sizes.map((s) => s.price).filter((p) => p !== null);
+  const anyDamaged = seeStock && d.sizes.some((s) => s.damaged > 0);
   const lo = Math.min(...prices);
   const hi = Math.max(...prices);
 
@@ -83,13 +84,15 @@ function renderDesign(view, productId) {
     colour ? h('h3', null, colour) : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'table sizes' },
       h('thead', null, h('tr', null, h('th', null, 'Size'), h('th', null, 'Code'), h('th', { class: 'num' }, 'Price'),
-        seeStock ? [h('th', { class: 'num' }, 'CP Tank'), h('th', { class: 'num' }, 'Kolkata'), h('th', { class: 'num' }, 'Total'), h('th', null, '')] : null,
+        seeStock ? [h('th', { class: 'num' }, 'CP Tank'), h('th', { class: 'num' }, 'Kolkata'), h('th', { class: 'num' }, 'Total'),
+          anyDamaged ? h('th', { class: 'num' }, 'Damaged') : null, h('th', null, '')] : null,
         can('history') ? h('th', null, '') : null)),
       h('tbody', null, sizes.sort((a, b) => rank(a.size) - rank(b.size)).map((s) => h('tr', { class: s.onWebsite === 0 ? 'muted' : '' },
         h('td', null, h('span', { class: 'size-pill' }, s.size)),
         h('td', { class: 'mono' }, s.code, s.onWebsite === 0 ? h('div', { class: 'small' }, 'not on website') : null),
         h('td', { class: 'num' }, money(s.price)),
         seeStock ? [h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
+          anyDamaged ? h('td', { class: 'num warnc' }, s.damaged || '') : null,
           h('td', null, proofMark(s.proof), s.placeholder > 0 ? h('span', { class: 'small muted', title: 'Kept on the website so customers can still order' }, ' +' + s.placeholder + ' on website') : null)] : null,
         can('history') ? h('td', null, h('button', { class: 'btn small', onclick: () => showHistory(s.code) }, 'History')) : null)))))));
 
@@ -149,8 +152,7 @@ export function renderMake(view) {
   put(view, 
     h('section', { class: 'card' },
       h('h2', null, 'Pre-order sizes with no piece in hand'),
-      h('p', { class: 'help' }, 'When a piece is finished, open Scan and scan its sticker. It is saved as "From tailor".'),
-      h('a', { class: 'btn primary', href: '#scan' }, icon('camera'), 'Scan a finished piece'),
+      h('p', { class: 'help' }, 'When a piece is finished, open Scan, choose "From tailor" and scan its sticker.'),
       input),
     list);
   function draw() {

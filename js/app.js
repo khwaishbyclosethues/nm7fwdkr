@@ -4,7 +4,9 @@ import { call, me, cachedMe, catalog, queue, currentUser, setCredential, signOut
 import { S, can, go } from './state.js';
 import { listenForWedge } from './scanner.js';
 import { renderScan, stopCamera } from './screens/scan.js';
-import { renderFind, renderMake } from './screens/find.js';
+import { renderFind } from './screens/find.js';
+import { renderOrders } from './screens/orders.js';
+import { renderTailors } from './screens/tailors.js';
 import { renderLabels } from './screens/labels.js';
 import { renderReports } from './screens/reports.js';
 import { renderAdmin } from './screens/admin.js';
@@ -77,9 +79,11 @@ async function start() {
 
 function tabsFor() {
   const t = [];
-  if (S.me.role === 'Tailor') t.push(['make', 'To make', 'needle']);
+  if (S.me.role === 'Tailor') t.push(['tailors', 'To make', 'needle']);
   if (S.me.actions.length) t.push(['scan', 'Scan', 'camera']);
+  if (can('orders')) t.push(['orders', 'Orders', 'box']);
   if (can('catalog')) t.push(['find', 'Find', 'search']);
+  if (can('tailor:view') && S.me.role !== 'Tailor') t.push(['tailors', 'Tailors', 'needle']);
   if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
   if (can('reports')) t.push(['reports', 'Reports', 'chart']);
   if (can('users')) t.push(['admin', 'Admin', 'gear']);
@@ -116,11 +120,19 @@ async function userMenu() {
   const choice = await dialog(S.me.name, h('div', null,
     h('p', null, S.me.email, ' · ', S.me.role),
     h('p', { class: 'small muted' }, 'Product list from ', catalog.at || '—', '. It refreshes when you open STOCKSHELF.'),
-    queue.pending() ? h('p', { class: 'small error' }, queue.pending() + ' changes are still waiting to be sent from this phone. Signing out keeps them until you sign in again.') : null),
+    queue.pending() ? h('p', { class: 'small error' }, queue.pending() + ' of your changes are still waiting to be sent from this phone. ' +
+      'If you sign out now, they wait here until you sign in on this phone again.') : null,
+    h('p', { class: 'small muted' }, 'On a shared phone, always sign out when you finish.')),
   [{ label: 'Refresh product list', value: 'refresh' }, { label: 'Sign out', value: 'out', kind: 'danger' }, { label: 'Close', value: null }]);
   if (choice === 'refresh') {
     try { await catalog.refresh(); toast('Product list refreshed.', 'ok'); route(); } catch (e) { toast(e.message, 'error'); }
   } else if (choice === 'out') {
+    if (queue.pending()) {
+      const sure = await dialog('Sign out with changes not sent?', h('p', null, queue.pending() + ' of your changes have not reached the sheet yet. ' +
+        'They stay on this phone and are sent the next time you sign in here. Wait for a signal first if you can.'),
+      [{ label: 'Wait', value: false, kind: 'primary' }, { label: 'Sign out anyway', value: true, kind: 'danger' }]);
+      if (!sure) return u;
+    }
     signOut();
     showSignIn();
   }
@@ -144,7 +156,8 @@ function route() {
   view.className = 'view view-' + screen;
   if (screen === 'scan') cleanup = renderScan(view);
   else if (screen === 'find') cleanup = renderFind(view, arg);
-  else if (screen === 'make') cleanup = renderMake(view);
+  else if (screen === 'orders') cleanup = renderOrders(view, arg);
+  else if (screen === 'tailors') cleanup = renderTailors(view);
   else if (screen === 'stickers') cleanup = renderLabels(view);
   else if (screen === 'reports') cleanup = renderReports(view, arg);
   else if (screen === 'admin') cleanup = renderAdmin(view);
@@ -158,6 +171,11 @@ document.addEventListener('visibilitychange', () => {
 listenForWedge((code, how) => { if (S.codeHandler) S.codeHandler(code, how); });
 // A product photo that cannot load (no signal, photo removed) leaves a plain space, not a broken-image sign.
 document.addEventListener('error', (e) => { if (e.target && e.target.tagName === 'IMG') e.target.classList.add('img-failed'); }, true);
+
+// Opens without a signal: the screens are kept on the phone by sw.js.
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
 
 start();
 

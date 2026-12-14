@@ -1,18 +1,127 @@
 // Reports: how much stock there is and how sure we are of it, and every change made.
-import { h, put, add, clear, icon, proofMark, money, designNo, debounce, csv, download, toast, dialog, PROOF } from '../ui.js';
+import { h, put, add, icon, proofMark, money, designNo, debounce, csv, download, toast, dialog, shopifyImg, PROOF } from '../ui.js';
 import { catalog, call } from '../api.js';
-import { can, recall, remember } from '../state.js';
+import { S, can, recall, remember } from '../state.js';
 import { historyTable, actionName, locKey } from '../components.js';
 import { seg, field } from './scan.js';
 
 export function renderReports(view, tab) {
-  tab = tab === 'changes' ? 'changes' : 'stock';
+  tab = ['sales', 'stock', 'changes'].includes(tab) ? tab : 'sales';
   const tabs = h('div', { class: 'tabs-inline' },
+    h('a', { href: '#reports/sales', class: tab === 'sales' ? 'on' : '' }, 'Sales'),
     h('a', { href: '#reports/stock', class: tab === 'stock' ? 'on' : '' }, 'Stock'),
     h('a', { href: '#reports/changes', class: tab === 'changes' ? 'on' : '' }, 'Changes'));
   const body = h('div');
   put(view, tabs, body);
+  if (tab === 'sales') return salesReport(body);
   return tab === 'stock' ? stockReport(body) : changesReport(body);
+}
+
+/* ------------------------------------------------------------------ sales: what sold, best first */
+
+/** Today in India time, as yyyy-mm-dd. */
+function istDay(offsetDays) {
+  return new Date(Date.now() + 5.5 * 3600e3 + (offsetDays || 0) * 86400e3).toISOString().slice(0, 10);
+}
+
+const PERIODS = [
+  ['today', 'Today', () => [istDay(0), istDay(0)]],
+  ['yesterday', 'Yesterday', () => [istDay(-1), istDay(-1)]],
+  ['7', 'Last 7 days', () => [istDay(-6), istDay(0)]],
+  ['30', 'Last 30 days', () => [istDay(-29), istDay(0)]],
+  ['month', 'This month', () => [istDay(0).slice(0, 8) + '01', istDay(0)]],
+  ['custom', 'Pick days', null],
+];
+
+function salesReport(view) {
+  const st = recall('rsales', { period: '7', from: istDay(-6), to: istDay(0) });
+  const controls = h('section', { class: 'card' });
+  const out = h('div');
+  add(view, controls, out);
+
+  function range() {
+    const p = PERIODS.find((x) => x[0] === st.period);
+    return p && p[2] ? p[2]() : [st.from, st.to];
+  }
+
+  function drawControls() {
+    const [from, to] = range();
+    put(controls,
+      h('div', { class: 'chips' }, PERIODS.map(([k, label]) => h('button', { class: 'chip' + (st.period === k ? ' on' : ''),
+        onclick: () => { st.period = k; if (k === 'custom') { st.from = from; st.to = to; } remember('rsales', st); drawControls(); load(); } }, label))),
+      st.period === 'custom' ? h('div', { class: 'row gap wrap' },
+        field('From', h('input', { class: 'input', type: 'date', value: st.from, onchange: (e) => { st.from = e.target.value; remember('rsales', st); load(); } })),
+        field('To', h('input', { class: 'input', type: 'date', value: st.to, onchange: (e) => { st.to = e.target.value; remember('rsales', st); load(); } }))) : null,
+      h('p', { class: 'small muted' }, from === to ? from : from + ' to ' + to,
+        ' · website pieces count when the order came in, shop sales and other orders when scanned out.'));
+  }
+
+  let seq = 0;
+  async function load() {
+    const [from, to] = range();
+    const mine = ++seq;
+    put(out, h('p', { class: 'muted' }, 'Loading…'));
+    try {
+      const r = await call('summary', { from, to });
+      if (mine === seq) draw(r);
+    } catch (e) {
+      if (mine === seq) put(out, h('p', { class: 'error' }, e.message));
+    }
+  }
+
+  function draw(r) {
+    const t = r.totals;
+    const maxDay = Math.max(1, ...r.days.map((d) => d.pieces));
+    const design = (pid) => catalog.designs.get(String(pid));
+    put(out,
+      h('div', { class: 'tiles' },
+        tile('Pieces sold', t.pieces), tile('Website', t.online), tile('Shop', t.shop), tile('Other orders', t.other),
+        tile('Returns', t.returns), tile('At website price', money(Math.round(t.value)))),
+      t.pieces ? null : h('div', { class: 'card empty' }, icon('chart', 'big'), h('p', null, 'Nothing sold in these days.')),
+      r.topDesigns.length ? h('section', { class: 'card' },
+        h('h2', null, 'Best designs'),
+        h('ol', { class: 'top-list' }, r.topDesigns.slice(0, 15).map((d, i) => {
+          const cd = design(d.pid);
+          return h('li', { class: 'top-item' + (i < 2 ? ' top-best' : '') },
+            h('span', { class: 'rank' }, i + 1),
+            cd && cd.image ? h('img', { src: shopifyImg(cd.image, 100), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-empty' }),
+            h('a', { class: 'grow', href: '#find/' + d.pid },
+              h('div', { class: 'ellipsis' }, d.no ? designNo(d.no) + ' ' : '', d.title),
+              h('div', { class: 'small muted' }, d.online ? d.online + ' website' : '', d.online && d.shop ? ' · ' : '', d.shop ? d.shop + ' shop / other' : '',
+                d.type ? ' · ' + d.type : '')),
+            h('div', { class: 'top-num' }, h('b', null, d.pieces), h('div', { class: 'small muted' }, money(Math.round(d.value)))));
+        }))) : null,
+      r.days.length > 1 && t.pieces ? h('section', { class: 'card' }, h('h2', null, 'Pieces per day'),
+        h('div', { class: 'day-bars' }, r.days.map((d) => h('div', { class: 'day-bar', title: d.day + ': ' + d.pieces },
+          h('span', { class: 'day-label small muted' }, d.day.slice(5)),
+          h('span', { class: 'day-fill', style: { width: (d.pieces / maxDay) * 100 + '%' } }),
+          h('span', { class: 'small' }, d.pieces))))) : null,
+      h('div', { class: 'two-col' },
+        h('div', null,
+          r.topSizes.length ? h('section', { class: 'card' }, h('h2', null, 'Best sizes'), smallTable(['Code', 'Colour / size', 'Sold', 'In hand'],
+            r.topSizes.slice(0, 15).map((x) => [h('span', { class: 'mono' }, x.code), [x.colour, x.size].filter(Boolean).join(' · '), h('b', null, x.pieces), x.stock]))) : null,
+          r.runningLow.length ? h('section', { class: 'card' }, h('h2', null, 'Selling, and running low'),
+            h('p', { class: 'help' }, 'Ready-to-ship sizes that sold in these days and have ', r.lowAt, ' or fewer pieces in hand now.'),
+            smallTable(['Code', 'Colour / size', 'Sold', 'In hand'],
+              r.runningLow.map((x) => [h('span', { class: 'mono' }, x.code), [x.colour, x.size].filter(Boolean).join(' · '), x.pieces, h('b', { class: 'warnc' }, x.stock)]))) : null),
+        h('div', null,
+          r.notSelling.length ? h('section', { class: 'card' }, h('h2', null, 'In hand, did not sell'),
+            h('p', { class: 'help' }, 'Designs with the most pieces in hand and no sale in these days.'),
+            smallTable(['Design', 'In hand'], r.notSelling.map((x) => [h('a', { href: '#find/' + x.pid }, x.no ? designNo(x.no) + ' ' : '', x.title), x.stock]))) : null,
+          r.people.length ? h('section', { class: 'card' }, h('h2', null, 'Who did what'),
+            smallTable(['Person', 'Changes', 'Scanned', 'Typed', 'Hand'],
+              r.people.map((p) => [String(p.user).split('@')[0], p.changes, p.scanned, p.typed, p.manual]))) : null)));
+  }
+
+  drawControls();
+  load();
+  return null;
+}
+
+function smallTable(head, rows) {
+  return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', null, h('tr', null, head.map((x, i) => h('th', { class: i >= head.length - (head.length > 3 ? 3 : 2) && i > 0 ? 'num' : '' }, x)))),
+    h('tbody', null, rows.map((r) => h('tr', null, r.map((c, i) => h('td', { class: i >= head.length - (head.length > 3 ? 3 : 2) && i > 0 ? 'num' : '' }, c)))))));
 }
 
 function stockReport(view) {
@@ -50,6 +159,7 @@ function stockReport(view) {
       tile('CP Tank', sum((s) => s.cp)),
       tile('Kolkata', sum((s) => s.kol)),
       tile('Sizes in stock', all.filter((s) => s.total > 0).length),
+      sum((s) => s.damaged) ? tile('Damaged, kept aside', sum((s) => s.damaged)) : null,
       h('div', { class: 'tile wide' },
         h('div', { class: 'tile-label' }, 'How sure: pieces by their last change'),
         h('div', { class: 'bar', role: 'img', 'aria-label': `${pct}% scanned` },
@@ -84,8 +194,8 @@ function stockReport(view) {
     put(tableBox, 
       h('p', { class: 'muted small' }, `${rows.length} sizes · ${total} pieces`),
       h('div', { class: 'table-wrap card flush' }, h('table', { class: 'table' },
-        h('thead', null, h('tr', null, ['Code', 'Design', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'How sure', 'Last change']
-          .map((x, i) => h('th', { class: i >= 5 && i <= 8 ? 'num' : '' }, x)))),
+        h('thead', null, h('tr', null, ['Code', 'Design', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'Damaged', 'How sure', 'Last change']
+          .map((x, i) => h('th', { class: i >= 5 && i <= 9 ? 'num' : '' }, x)))),
         h('tbody', null, rows.slice(0, shown).map((s) => h('tr', null,
           h('td', { class: 'mono' }, h('a', { href: '#find/' + s.productId }, s.code)),
           h('td', null, designNo(s.design.no), ' ', h('span', { class: 'small' }, s.design.title)),
@@ -93,6 +203,7 @@ function stockReport(view) {
           h('td', { class: 'small' }, s.design.type),
           h('td', { class: 'num' }, money(s.price)),
           h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
+          h('td', { class: 'num warnc' }, s.damaged || ''),
           h('td', null, proofMark(s.proof, true)),
           h('td', { class: 'small muted nowrap' }, String(s.lastUpdated || '').slice(0, 16))))))),
       rows.length > shown ? h('button', { class: 'btn', onclick: () => { shown += 500; drawTable(); } }, `Show more (${rows.length - shown} left)`) : null);
@@ -100,8 +211,8 @@ function stockReport(view) {
 
   function exportCsv() {
     const rows = filtered();
-    download('stockshelf-stock.csv', csv([['Code', 'Design No', 'Title', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'How sure', 'Last updated']]
-      .concat(rows.map((s) => [s.code, s.design.no, s.design.title, s.colour, s.size, s.design.type, s.price, s.cp, s.kol, s.total,
+    download('stockshelf-stock.csv', csv([['Code', 'Design No', 'Title', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'Damaged', 'How sure', 'Last updated']]
+      .concat(rows.map((s) => [s.code, s.design.no, s.design.title, s.colour, s.size, s.design.type, s.price, s.cp, s.kol, s.total, s.damaged || 0,
         PROOF[s.proof] ? PROOF[s.proof].label : '', s.lastUpdated]))));
   }
 
@@ -144,7 +255,14 @@ function changesReport(view) {
   function draw() {
     const rows = filtered();
     put(box, h('p', { class: 'muted small' }, rows.length + ' changes (latest 1000)'),
-      h('div', { class: 'card flush' }, historyTable(rows.slice(0, 400), { onUndo: can('undo') ? undo : null })));
+      h('div', { class: 'card flush' }, historyTable(rows.slice(0, 400).map((r) => ({ ...r, canUndo: r.canUndo && mayUndo(r) })), { onUndo: undo })));
+  }
+
+  /** Admins undo any latest change; everyone else their own, for a few minutes. */
+  function mayUndo(r) {
+    if (can('undo')) return true;
+    const t = Date.parse(String(r.time).replace(' ', 'T') + '+05:30');
+    return String(r.user).toLowerCase() === S.me.email && Date.now() - t < (S.me.ownUndoMinutes || 15) * 60e3;
   }
 
   async function undo(r) {

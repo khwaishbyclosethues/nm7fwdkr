@@ -1,7 +1,7 @@
 // Pieces used on more than one screen.
 import { h, put, icon, proofMark, money, designNo, shopifyImg, dialog } from './ui.js';
 import { call } from './api.js';
-import { can, ACTIONS } from './state.js';
+import { can, ACTIONS, AUTO_ACTIONS } from './state.js';
 
 export function typeBadge(type) {
   if (!type) return null;
@@ -21,7 +21,9 @@ export function stockLine(s) {
     h('span', null, 'Kolkata ', h('b', null, s.kol)),
     h('span', { class: 'stock-total' }, 'Total ', h('b', null, s.total), ' ', proofMark(s.proof)),
     s.placeholder > 0 ? h('span', { class: 'muted small', title: 'Kept on the website so customers can still order' },
-      '+' + s.placeholder + ' kept on website') : null);
+      '+' + s.placeholder + ' kept on website') : null,
+    s.damaged > 0 ? h('span', { class: 'warnc small', title: 'Damaged pieces kept aside: not on the shelf or the website' },
+      s.damaged + ' damaged') : null);
 }
 
 export function priceLine(s) {
@@ -61,8 +63,7 @@ export async function showHistory(code) {
 }
 
 export function actionName(a) {
-  if (a === 'UNDO') return 'Undo';
-  if (a === 'WEBSITE') return 'Website';
+  if (AUTO_ACTIONS[a]) return AUTO_ACTIONS[a];
   return ACTIONS[a] ? ACTIONS[a].label : a;
 }
 
@@ -92,7 +93,7 @@ export function historyTable(rows, opts = {}) {
       h('td', null, r.location),
       h('td', { class: 'num ' + (r.change > 0 ? 'plus' : r.change < 0 ? 'minus' : '') }, r.change > 0 ? '+' + r.change : r.change),
       h('td', { class: 'num' }, r.totalAfter),
-      h('td', null, proofMark(r.method)),
+      h('td', null, r.method === 'auto' ? h('span', { class: 'small muted', title: 'Done by STOCKSHELF itself' }, 'auto') : proofMark(r.method)),
       h('td', { class: 'small' }, r.note),
       h('td', { class: 'small' }, websiteCell(r)),
       opts.onUndo ? h('td', null, r.canUndo && !r.undone && r.action !== 'UNDO'

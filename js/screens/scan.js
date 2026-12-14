@@ -1,10 +1,12 @@
 // The Scan screen: pick what is happening (received, shop sale, packing...), scan pieces, and STOCKSHELF
 // sends each change to the sheet (and the website) in order.
 import { h, put, add, clear, icon, proofMark, toast, beep, dialog, shopifyImg, designNo } from '../ui.js';
-import { catalog, queue } from '../api.js';
+import { catalog, queue, call } from '../api.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
 import { S, ACTIONS, ORDER_SOURCES, can, remember, recall } from '../state.js';
 import { productCard, locKey } from '../components.js';
+
+const sizes = (n) => n + (n === 1 ? ' size' : ' sizes');
 
 let cam = null;
 
@@ -20,8 +22,10 @@ export function renderScan(view, opts = {}) {
     location: S.me.locations.includes(saved.location) ? saved.location : S.me.locations[0],
     toLocation: S.me.locations.includes(saved.toLocation) ? saved.toLocation : S.me.locations[1],
     mode: saved.mode === 'fast' ? 'fast' : 'check',
-    source: saved.source || 'website',
+    source: ORDER_SOURCES.some((o) => o.value === saved.source) && saved.source !== 'website' ? saved.source : ORDER_SOURCES[0].value,
     orderRef: '',
+    returnDamaged: false, // a return that came back damaged goes to the Damaged count
+    tailor: saved.tailor || '',
     // The action picker folds into one line once chosen, so the camera sits near the top on phones.
     open: !allowed.includes(saved.action) && allowed.length > 1,
     current: null, // the piece on screen waiting for Save (check mode)
@@ -31,7 +35,7 @@ export function renderScan(view, opts = {}) {
   const count = recall('count', { location: st.location, lines: {} });
 
   function keep() {
-    remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source });
+    remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source, tailor: st.tailor });
   }
 
   const controls = h('section', { class: 'card scan-controls' });
@@ -50,7 +54,10 @@ export function renderScan(view, opts = {}) {
     ].filter((g) => g[1].length);
     const a = ACTIONS[st.action];
     if (!st.open) {
-      const where = st.action === 'TRANSFER' ? st.location + ' → ' + st.toLocation : st.action === 'COUNT' ? count.location : st.location;
+      const where = st.action === 'TRANSFER' ? st.location + ' → ' + st.toLocation : st.action === 'COUNT' ? count.location
+        : st.action === 'WRITE_OFF' ? 'From the Damaged count'
+          : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ' · damaged, kept aside' : ' · good, back on the shelf') : '')
+            + (st.action === 'TAILOR_IN' && st.tailor ? ' · from ' + st.tailor : '');
       const how = ['COUNT', 'ADJUST'].includes(st.action) ? '' : st.mode === 'fast' ? ' · saves on scan' : '';
       put(controls,
         h('div', { class: 'row between' },
@@ -58,7 +65,8 @@ export function renderScan(view, opts = {}) {
             h('span', { class: 'action-pill ' + dirClass(st.action) }, a.label),
             h('div', { class: 'small muted' }, where, how)),
           allowed.length > 1 || st.action !== 'COUNT' ? h('button', { class: 'btn small', onclick: () => { st.open = true; drawControls(); } }, 'Change') : null),
-        st.action === 'PACK' ? packPicker() : null);
+        st.action === 'PACK' ? packPicker() : null,
+        st.action === 'RETURN' ? returnPicker() : null);
       return;
     }
     put(controls,
@@ -69,8 +77,10 @@ export function renderScan(view, opts = {}) {
           onclick: () => setAction(x),
         }, ACTIONS[x].label)))))) : h('div', { class: 'only-action' }, h('b', null, a.label)),
       h('p', { class: 'help' }, a.help),
-      placePicker(),
+      st.action === 'WRITE_OFF' ? null : placePicker(),
       st.action === 'PACK' ? packPicker() : null,
+      st.action === 'RETURN' ? returnPicker() : null,
+      st.action === 'TAILOR_IN' ? tailorPicker() : null,
       ['COUNT', 'ADJUST'].includes(st.action) ? null : modePicker(),
       h('button', { class: 'btn primary done-btn', onclick: () => { st.open = false; drawControls(); } }, icon('check'), 'Done'));
   }
@@ -108,6 +118,28 @@ export function renderScan(view, opts = {}) {
         class: 'input', value: st.orderRef, placeholder: st.source === 'website' ? '#1234' : 'Name or number',
         oninput: (e) => { st.orderRef = e.target.value; },
       })));
+  }
+
+  function returnPicker() {
+    return field('The piece is', seg(['good', 'damaged'], st.returnDamaged ? 'damaged' : 'good', (v) => {
+      st.returnDamaged = v === 'damaged'; drawControls(); drawMiddle();
+    }, ['Good: back on the shelf', 'Damaged: keep aside']));
+  }
+
+  let tailorNames = recall('tailorNames', []);
+  function tailorPicker() {
+    const list = h('datalist', { id: 'tailor-names' }, tailorNames.map((n) => h('option', { value: n })));
+    return h('div', null, field('Tailor (optional)', h('input', {
+      class: 'input', list: 'tailor-names', value: st.tailor, placeholder: 'Name', autocomplete: 'off',
+      oninput: (e) => { st.tailor = e.target.value.trim(); keep(); },
+    })), list, h('p', { class: 'help' }, 'The piece is ticked off this tailor\'s list (see Tailors).'));
+  }
+  if (allowed.includes('TAILOR_IN') && can('tailor:view')) {
+    call('tailorList', {}).then((r) => {
+      tailorNames = r.tailors;
+      remember('tailorNames', tailorNames);
+      if (st.open && st.action === 'TAILOR_IN') drawControls();
+    }).catch(() => {});
   }
 
   function modePicker() {
@@ -303,12 +335,16 @@ export function renderScan(view, opts = {}) {
     const p = { code: s.code, action: st.action, qty, location: st.location, method: how };
     if (st.action === 'TRANSFER') p.toLocation = st.toLocation;
     if (st.action === 'PACK') { p.orderSource = st.source; if (st.orderRef) p.orderRef = st.orderRef; }
+    if (st.action === 'RETURN' && st.returnDamaged) p.damaged = true;
+    if (st.action === 'TAILOR_IN' && st.tailor) p.tailor = st.tailor;
     if (counted !== undefined) p.counted = counted;
     const a = ACTIONS[st.action];
     const text = st.action === 'ADJUST' ? `Correction: ${counted} at ${st.location}`
       : st.action === 'TRANSFER' ? `Moved ${qty} · ${st.location} → ${st.toLocation}`
         : st.action === 'COUNT' ? `Counted ${counted} at ${st.location}`
-          : `${a.short} ${a.dir > 0 ? '+' : '−'}${qty} · ${st.location}`;
+          : st.action === 'WRITE_OFF' ? `Written off −${qty} damaged`
+            : st.action === 'RETURN' && st.returnDamaged ? `Return, damaged +${qty} (kept aside)`
+              : `${a.short} ${a.dir > 0 ? '+' : '−'}${qty} · ${st.location}`;
     return queue.add(p, { text, code: s.code, title: (s.design || {}).title, size: s.size, colour: s.colour, image: s.image });
   }
 
@@ -356,9 +392,9 @@ export function renderScan(view, opts = {}) {
     });
     return h('div', { class: 'card count' },
       h('div', { class: 'row between' }, h('h3', null, 'Counting at ' + count.location),
-        h('span', { class: 'muted' }, `${pieces} pieces · ${codes.length} sizes`)),
-      h('p', { class: 'help' }, 'Scan every piece on the shelf, one by one. Only the sizes you scan are changed: their number at ',
-        count.location, ' becomes what you counted. Your count is kept on this phone until you save it.'),
+        h('span', { class: 'muted' }, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} · ${sizes(codes.length)}`)),
+      h('p', { class: 'help' }, 'Scan every piece on the shelf, one by one. The sizes you scan become what you counted at ',
+        count.location, '. When you save, you choose what happens to sizes you did not scan. Your count is kept on this phone until you save it.'),
       codes.length ? h('div', { class: 'count-list' }, list) : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Nothing counted yet.')),
       h('div', { class: 'row gap' },
         h('button', { class: 'btn primary grow', disabled: !codes.length, onclick: finishCount }, icon('check'), 'Save count'),
@@ -367,23 +403,52 @@ export function renderScan(view, opts = {}) {
 
   async function finishCount() {
     const codes = Object.keys(count.lines);
-    const ok = await dialog('Save this count?', h('p', null,
-      `${codes.length} sizes at ${count.location} will be set to the numbers you counted. Sizes you did not scan are not changed.`),
-    [{ label: 'Save count', value: true, kind: 'primary' }, { label: 'Not yet', value: false }]);
+    const loc = count.location;
+    const lk = locKey(loc);
+    const seeStock = can('stock:view');
+    const scanned = new Set(codes);
+    const designs = new Set(codes.map((c) => (catalog.find(c) || {}).productId).filter(Boolean));
+    // Sizes not scanned that would become 0 with each choice (with stock numbers hidden, every size of the design).
+    const notScanned = (s) => !scanned.has(s.code) && s.onWebsite !== 0 && (!seeStock || s[lk] > 0);
+    const sameDesigns = catalog.sizes.filter((s) => designs.has(s.productId) && notScanned(s));
+    const everything = seeStock ? catalog.sizes.filter((s) => !scanned.has(s.code) && s[lk] > 0) : [];
+    let pick = 'scanned';
+    const choices = [
+      ['scanned', 'Only the sizes I scanned', `${sizes(codes.length)} set to what you counted. Nothing else changes.`],
+      ['designs', 'Also the other sizes of these designs', `Sizes of the same ${designs.size === 1 ? 'design' : designs.size + ' designs'} that you did not scan become 0 at ${loc}` +
+        (sameDesigns.length ? ` (${sizes(sameDesigns.length)}).` : ' (none).')],
+    ];
+    if (seeStock) {
+      choices.push(['all', `Everything at ${loc}`, `I counted the whole of ${loc}: every size I did not scan becomes 0 there (${sizes(everything.length)}).`]);
+    }
+    const box = h('div', { class: 'choices' }, choices.map(([v, label, help]) => h('label', { class: 'choice' },
+      h('input', { type: 'radio', name: 'countpick', value: v, checked: v === pick, onchange: () => { pick = v; } }),
+      h('span', null, h('b', null, label), h('div', { class: 'small muted' }, help)))));
+    const ok = await dialog('Save this count?', h('div', null, h('p', null, `${sizes(codes.length)} counted at ${loc}.`), box),
+      [{ label: 'Save count', value: true, kind: 'primary' }, { label: 'Not yet', value: false }]);
     if (!ok) return;
+    const zero = pick === 'designs' ? sameDesigns : pick === 'all' ? everything : [];
+    if (pick === 'all') {
+      const sure = await dialog('Set ' + sizes(zero.length) + ' to 0?', h('div', null,
+        h('p', null, 'Every size you did not scan becomes 0 at ', h('b', null, loc), '. Only do this after counting every shelf there.'),
+        h('p', { class: 'small muted' }, 'The website goes down for these sizes too. Each change can be undone from Reports → Changes.')),
+      [{ label: 'Yes, set them to 0', value: true, kind: 'danger' }, { label: 'Back', value: false }]);
+      if (!sure) return;
+    }
     const was = st.action;
     st.action = 'COUNT';
-    const loc = st.location;
-    st.location = count.location;
+    const keepLoc = st.location;
+    st.location = loc;
     for (const code of codes) {
       const s = catalog.find(code);
       if (s) send(s, 1, count.lines[code].how, count.lines[code].n);
     }
+    for (const s of zero) send(s, 1, 'manual', 0); // not scanned: marked as a hand change
     st.action = was;
-    st.location = loc;
+    st.location = keepLoc;
     count.lines = {};
     saveCount();
-    toast('Count saved for ' + codes.length + ' sizes. Sending to the sheet…', 'ok');
+    toast(`Count saved: ${sizes(codes.length)} counted${zero.length ? ', ' + zero.length + ' set to 0' : ''}. Sending to the sheet…`, 'ok');
     drawMiddle();
   }
 
@@ -401,27 +466,64 @@ export function renderScan(view, opts = {}) {
   function drawRecent() {
     const mine = queue.items.filter((i) => i.email === S.me.email).slice(0, 25);
     const waiting = queue.pending();
+    const others = queue.others();
+    const otherCount = Object.values(others).reduce((t, n) => t + n, 0);
     put(recent, 
       h('div', { class: 'row between' }, h('h3', null, 'Recent'),
         waiting ? h('span', { class: 'badge badge-wait' }, icon('clock'), ` ${waiting} to send${queue.offline ? ' (no signal)' : ''}`) : null),
+      otherCount ? h('p', { class: 'small warnc' }, icon('warn'), ' ', otherCount, ' change(s) made on this phone by ',
+        Object.keys(others).map((e) => String(e).split('@')[0]).join(', '),
+        ' are waiting. They are sent when that person signs in here again.') : null,
       mine.length ? h('ul', { class: 'recent-list' }, mine.map(recentItem)) : h('p', { class: 'muted small' }, 'Changes you make show here.'));
+  }
+
+  function canUndo(it) {
+    const r = it.result;
+    if (it.status !== 'done' || it.undone || !r || !r.undoable || !r.rows || !r.rows.length) return false;
+    return can('undo') || Date.now() - it.at < (S.me.ownUndoMinutes || 15) * 60e3;
+  }
+
+  async function undoItem(it, btn) {
+    const ok = await dialog('Undo this change?', h('p', null, h('b', null, it.label.text), ' · ', h('span', { class: 'mono' }, it.label.code),
+      h('br'), 'The size goes back to how it was before, and the website too.'),
+    [{ label: 'Undo it', value: true, kind: 'danger' }, { label: 'Keep', value: false }]);
+    if (!ok) return;
+    btn.disabled = true;
+    try {
+      const res = await call('undo', { rows: it.result.rows, code: it.label.code });
+      catalog.update(res);
+      queue.undone(it.id);
+      toast('Undone.', 'ok');
+    } catch (e) {
+      btn.disabled = false;
+      toast(e.message, 'error');
+    }
   }
 
   function recentItem(it) {
     const r = it.result;
     const webErr = r && r.moves && r.moves.find((m) => String(m.website).startsWith('error'));
-    return h('li', { class: 'recent-item st-' + it.status },
+    const found = r && r.moves && r.moves.length > 1 && r.moves[0].action === 'RECEIVE' && !r.forOrders;
+    const undoBtn = canUndo(it) ? h('button', { class: 'btn small', title: 'Undo this change' }, icon('undo'), 'Undo') : null;
+    if (undoBtn) undoBtn.addEventListener('click', () => undoItem(it, undoBtn));
+    return h('li', { class: 'recent-item st-' + it.status + (it.undone ? ' undone' : '') },
       statusIcon(it),
       h('div', { class: 'grow' },
-        h('div', null, h('b', null, it.label.text), ' ', h('span', { class: 'mono small' }, it.label.code)),
+        h('div', null, h('b', null, it.label.text), ' ', h('span', { class: 'mono small' }, it.label.code), it.undone ? h('span', { class: 'small muted' }, ' · undone') : null),
         h('div', { class: 'small muted ellipsis' }, [it.label.title, it.label.colour, it.label.size].filter(Boolean).join(' · ')),
-        r && r.total !== null && r.total !== undefined ? h('div', { class: 'small' }, `Now: CP Tank ${r.cp} · Kolkata ${r.kol}`) : null,
-        r && r.moves && r.moves.length > 1 ? h('div', { class: 'small warnc' }, 'The sheet had fewer, so a found piece was added first.') : null,
+        r && r.total !== null && r.total !== undefined ? h('div', { class: 'small' }, `Now: CP Tank ${r.cp} · Kolkata ${r.kol}`, r.damaged ? ` · damaged ${r.damaged}` : '') : null,
+        found ? h('div', { class: 'small warnc' }, 'The sheet had fewer, so a found piece was added first.') : null,
+        r && r.forOrders ? h('div', { class: 'small ok' }, r.forOrders.map((o) => `${o.n} went to online order ${o.order} (it was waiting)`).join(' · '), '. Pack it in Orders.') : null,
+        r && r.keptForOrders ? h('div', { class: 'small muted' }, `${r.keptForOrders} on the shelf is kept for online orders not packed yet, so it is not in the count.`) : null,
+        r && r.tailor ? h('div', { class: 'small ok' }, `Ticked off ${r.tailor.tailor}'s list`, r.tailor.left ? ` · ${r.tailor.left} still to come` : ' · all back') : null,
         webErr ? h('div', { class: 'small error' }, icon('warn'), ' Website not updated: ', webErr.website.replace(/^error: /, ''), '. An Admin can retry.') : null,
         r && r.renameRequested ? h('div', { class: 'small ok' }, 'Asked the Admin to rename this design to Ready to ship.') : null,
+        it.status === 'waiting' && it.error ? h('div', { class: 'small warnc' }, 'STOCKSHELF was busy. Trying again by itself…') : null,
         it.status === 'error' ? h('div', { class: 'small error' }, it.error) : null),
       h('div', { class: 'small muted nowrap' }, new Date(it.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })),
-      it.status === 'error' ? h('button', { class: 'btn small', onclick: () => queue.dismiss(it.id) }, 'OK') : null);
+      it.status === 'error' ? h('div', { class: 'col gap' },
+        h('button', { class: 'btn small', onclick: () => queue.retry(it.id) }, icon('sync'), 'Try again'),
+        h('button', { class: 'btn small ghost', onclick: () => queue.dismiss(it.id) }, 'Dismiss')) : undoBtn);
   }
 
   function onQueue(done) {

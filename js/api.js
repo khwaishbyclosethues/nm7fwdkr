@@ -3,13 +3,15 @@
 import { uuid } from './ui.js';
 
 const CFG = window.STOCKSHELF || {};
-const KEYS = { token: 'ss_token', catalog: 'ss_catalog', queue: 'ss_queue', me: 'ss_me' };
+const KEYS = { token: 'ss_token', catalog: 'ss_catalog', queue: 'ss_queue', me: 'ss_me', session: 'ss_session' };
+const SESSION_MS = 12 * 3600e3 - 10 * 60e3; // STOCKSHELF sessions last 12 hours; renew a little before.
 
 export class SignInNeeded extends Error {}
 
 /* ------------------------------------------------------------------ sign-in */
 
 let token = load(KEYS.token);
+let session = load(KEYS.session); // {s, email, exp}: a 12-hour STOCKSHELF session, so Google is asked once a day, not every hour
 let signInWaiters = [];
 
 function load(k) {
@@ -44,7 +46,9 @@ export function currentUser() {
 
 export function signOut() {
   token = null;
+  session = null;
   save(KEYS.token, null);
+  save(KEYS.session, null);
   save(KEYS.me, null);
   if (window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect();
 }
@@ -87,6 +91,15 @@ function tokenFresh() {
   return token && token.exp * 1000 > Date.now() + 90 * 1000;
 }
 
+function sessionFresh() {
+  return session && token && session.email === token.email && session.exp > Date.now() + 60e3;
+}
+
+/** True when this phone can make calls without asking Google (a session or a fresh token). */
+export function signedInNow() {
+  return !!(sessionFresh() || tokenFresh());
+}
+
 /** A valid sign-in token. Tries a silent renewal first; if that fails the sign-in screen is needed. */
 async function getToken() {
   if (tokenFresh()) return token.jwt;
@@ -105,16 +118,17 @@ async function getToken() {
 
 /* ------------------------------------------------------------------ calls */
 
-export async function call(action, params) {
+export async function call(action, params, _retried) {
   if (!CFG.API_URL || CFG.API_URL.includes('PASTE')) throw new Error('STOCKSHELF is not connected yet: the API address is missing in config.js.');
-  const idToken = await getToken();
+  const usedSession = sessionFresh();
+  const auth = usedSession ? { session: session.s } : { idToken: await getToken() };
   let res;
   try {
     res = await fetch(CFG.API_URL, {
       method: 'POST',
       // Plain text keeps the browser from asking Google's server for permission first (Apps Script cannot answer that).
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ idToken, action, params: params || {} }),
+      body: JSON.stringify({ ...auth, action, params: params || {} }),
       redirect: 'follow',
     });
   } catch (e) {
@@ -129,13 +143,23 @@ export async function call(action, params) {
   }
   let body;
   try { body = await res.json(); } catch (e) { throw new Error('The STOCKSHELF server sent something unexpected. Is the address in config.js right?'); }
+  if (body.session && token) {
+    session = { s: body.session, email: token.email, exp: Date.now() + SESSION_MS };
+    save(KEYS.session, session);
+  }
   if (!body.ok) {
     if (/sign-in has expired|Please sign in|not for STOCKSHELF/.test(body.error)) {
+      session = null;
+      save(KEYS.session, null);
+      // A session an Admin ended (or an old one): try once more with the Google sign-in.
+      if (usedSession && !_retried) return call(action, params, true);
       token = null;
       save(KEYS.token, null);
       throw new SignInNeeded(body.error);
     }
-    throw new Error(body.error);
+    const err = new Error(body.error);
+    err.retry = !!body.retry;
+    throw err;
   }
   return body.data;
 }
@@ -207,12 +231,12 @@ export const catalog = {
   update(res) {
     const s = this.find(res.code);
     if (!s) return;
-    for (const k of ['cp', 'kol', 'total', 'placeholder', 'proof']) {
+    for (const k of ['cp', 'kol', 'total', 'placeholder', 'proof', 'damaged']) {
       if (res[k] !== undefined && (res[k] !== null || s[k] === null)) s[k] = res[k];
     }
     const i = this.data.cols.indexOf('code');
     const row = this.data.rows.find((r) => r[i] === s.code);
-    if (row) this.data.cols.forEach((c, j) => { if (['cp', 'kol', 'total', 'placeholder', 'proof'].includes(c)) row[j] = s[c]; });
+    if (row) this.data.cols.forEach((c, j) => { if (['cp', 'kol', 'total', 'placeholder', 'proof', 'damaged'].includes(c)) row[j] = s[c]; });
     if (token) save(KEYS.catalog, { email: token.email, data: this.data });
     this.listeners.forEach((f) => f());
   },
@@ -240,17 +264,21 @@ export const catalog = {
 /* ------------------------------------------------------------------ the send queue */
 
 // Every stock change goes through here. Changes are kept on the phone until the sheet confirms them,
-// sent one at a time in the order they were scanned, each with its own id so a resend is never counted twice.
+// sent in the order they were scanned (several at a time when many are waiting), each with its own id
+// so a resend is never counted twice. A change that failed only because STOCKSHELF was busy or the
+// network was bad is tried again by itself.
 export const queue = {
   items: load(KEYS.queue) || [],
   listeners: new Set(),
   running: false,
   offline: false,
+  wait: 0, // how long to wait before trying a busy server again
+  timer: null,
 
   add(params, label) {
     const item = {
       id: uuid(), email: token && token.email, params: { ...params }, label, status: 'waiting', at: Date.now(),
-      result: null, error: '',
+      result: null, error: '', tries: 0,
     };
     item.params.clientId = item.id;
     this.items.unshift(item);
@@ -261,18 +289,54 @@ export const queue = {
   },
 
   trim() {
-    // Keep everything not yet sent, plus the latest 40 finished ones.
+    // Keep everything not yet sent or not seen, plus the latest 40 finished ones.
     let done = 0;
-    this.items = this.items.filter((i) => i.status === 'waiting' || i.status === 'sending' || ++done <= 40);
+    this.items = this.items.filter((i) => i.status === 'waiting' || i.status === 'sending' || i.status === 'error' || ++done <= 40);
   },
 
-  pending() {
-    return this.items.filter((i) => i.status === 'waiting' || i.status === 'sending').length;
+  /** Changes of the person signed in that have not reached the sheet. */
+  pending(email) {
+    const me = email || (token && token.email);
+    return this.items.filter((i) => (i.status === 'waiting' || i.status === 'sending') && i.email === me).length;
+  },
+
+  /** Changes made on this phone by other people, waiting for them to sign in again. */
+  others() {
+    const me = token && token.email;
+    const by = {};
+    this.items.forEach((i) => { if ((i.status === 'waiting' || i.status === 'sending') && i.email !== me) by[i.email] = (by[i.email] || 0) + 1; });
+    return by;
   },
 
   changed() {
     save(KEYS.queue, this.items);
     this.listeners.forEach((f) => f());
+  },
+
+  later(ms) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.run(), ms);
+  },
+
+  finish(item, res) {
+    item.status = 'done';
+    item.result = res;
+    item.error = '';
+    catalog.update(res);
+    this.listeners.forEach((f) => f(item));
+  },
+
+  fail(item, e) {
+    item.tries = (item.tries || 0) + 1;
+    if (e.retry && item.tries < 12) {
+      item.status = 'waiting';
+      item.error = e.message;
+      return true;
+    }
+    item.status = 'error';
+    item.error = e.message;
+    this.listeners.forEach((f) => f(item));
+    return false;
   },
 
   async run() {
@@ -281,40 +345,73 @@ export const queue = {
     try {
       for (;;) {
         const me = token && token.email;
-        const next = [...this.items].reverse().find((i) => (i.status === 'waiting' || i.status === 'sending') && i.email === me);
-        if (!next) break;
-        next.status = 'sending';
+        const waiting = [...this.items].reverse().filter((i) => (i.status === 'waiting' || i.status === 'sending') && i.email === me);
+        if (!waiting.length) break;
+        const batch = waiting.slice(0, waiting.length > 1 ? 20 : 1);
+        batch.forEach((i) => { i.status = 'sending'; });
         this.changed();
+        let busy = false;
         try {
-          const res = await call('move', next.params);
-          next.status = 'done';
-          next.result = res;
+          if (batch.length === 1) {
+            try {
+              this.finish(batch[0], await call('move', batch[0].params));
+            } catch (e) {
+              if (e.offline || e instanceof SignInNeeded) throw e;
+              busy = this.fail(batch[0], e);
+            }
+          } else {
+            const out = await call('moveMany', { items: batch.map((i) => i.params) });
+            out.forEach((r, k) => {
+              if (r.ok) this.finish(batch[k], r.data);
+              else if (this.fail(batch[k], Object.assign(new Error(r.error), { retry: r.retry }))) busy = true;
+            });
+          }
           this.offline = false;
-          catalog.update(res);
-          this.listeners.forEach((f) => f(next));
         } catch (e) {
+          batch.forEach((i) => { if (i.status === 'sending') i.status = 'waiting'; });
           if (e.offline || e instanceof SignInNeeded) {
-            next.status = 'waiting';
             this.offline = !!e.offline;
             this.changed();
             if (e instanceof SignInNeeded) window.dispatchEvent(new CustomEvent('ss-signin-needed'));
-            else setTimeout(() => this.run(), 8000);
+            else this.later(8000);
             break;
           }
-          next.status = 'error';
-          next.error = e.message;
-          this.listeners.forEach((f) => f(next));
+          // The whole batch was refused (for example STOCKSHELF was busy): each item counts one try.
+          batch.forEach((i) => { busy = this.fail(i, e) || busy; });
         }
         this.changed();
+        if (busy) {
+          this.wait = Math.min(60000, (this.wait || 2500) * 2);
+          this.later(this.wait);
+          break;
+        }
+        this.wait = 0;
       }
     } finally {
       this.running = false;
     }
   },
 
+  /** Sends a change that failed once more (after the person fixed the cause). */
+  retry(id) {
+    const it = this.items.find((i) => i.id === id);
+    if (!it) return;
+    it.status = 'waiting';
+    it.error = '';
+    it.tries = 0;
+    this.changed();
+    this.run();
+  },
+
   dismiss(id) {
     this.items = this.items.filter((i) => i.id !== id);
     this.changed();
+  },
+
+  /** After an undo: the change is shown as taken back. */
+  undone(id) {
+    const it = this.items.find((i) => i.id === id);
+    if (it) { it.undone = true; this.changed(); }
   },
 };
 

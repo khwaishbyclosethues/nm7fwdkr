@@ -1,26 +1,33 @@
-// Admin: approve "Pre Order" -> "Ready to Ship" renames, fix website problems, people and roles, settings.
-import { h, put, clear, icon, toast, dialog, designNo } from '../ui.js';
+// Admin: approve "Pre Order" -> "Ready to Ship" renames, the website link and its checks, online orders,
+// people and roles, settings, the admin log.
+import { h, put, icon, toast, dialog, designNo } from '../ui.js';
 import { catalog, call } from '../api.js';
 import { S, can } from '../state.js';
 import { field, seg } from './scan.js';
 
 const ROLES = {
-  Admin: 'Everything: people and roles, rename approvals, undo, settings.',
-  Editor: 'All scanning, hand corrections, stickers, reports and history.',
-  Tailor: 'Sees pre-order sizes to make; scans finished pieces in.',
-  Scanner: 'Scans pieces in and out and counts stock. Sees name, size, colour, photo and price, not stock numbers.',
+  Admin: 'Everything: people and roles, rename approvals, undo of any change, settings, website link.',
+  Editor: 'All scanning, damaged pieces, hand corrections, orders, tailors, stickers, reports and history.',
+  Tailor: 'Sees what to make and their list; scans finished pieces in.',
+  Scanner: 'Scans pieces in and out, packs website orders and counts stock. Sees name, size, colour, photo and price, not stock numbers.',
 };
 
 export function renderAdmin(view) {
   const renames = h('section', { class: 'card' });
   const website = h('section', { class: 'card' });
+  const check = h('section', { class: 'card' });
+  const orders = h('section', { class: 'card' });
   const people = h('section', { class: 'card' });
   const more = h('section', { class: 'card' });
-  put(view, h('div', { class: 'two-col' }, h('div', null, renames, website), h('div', null, people, more)));
+  const safety = h('section', { class: 'card' });
+  put(view, h('div', { class: 'two-col' }, h('div', null, renames, website, check, orders), h('div', null, people, more, safety)));
   drawRenames(renames);
   drawWebsite(website);
+  drawCheck(check);
+  drawOrders(orders);
   drawPeople(people);
   drawMore(more);
+  drawSafety(safety);
   return null;
 }
 
@@ -84,7 +91,7 @@ async function drawWebsite(box) {
   put(box, 
     h('h2', null, 'Website stock'),
     h('p', null, S.me.website ? h('span', { class: 'ok' }, icon('check'), ' Connected: website stock changes with every scan.')
-      : h('span', { class: 'error' }, icon('warn'), ' Not connected yet. Stock changes are kept in the sheet only, and are not sent to the website later.')),
+      : h('span', { class: 'error' }, icon('warn'), ' Not connected yet. Stock changes are kept in the sheet; after connecting, run the Website check below to bring the website in line.')),
     connectForm(box),
     bad.length ? [
       h('p', null, bad.length + ' change(s) did not reach the website.'),
@@ -107,6 +114,7 @@ function connectForm(box) {
       const warn = [];
       if (res.missingScopes.length) warn.push('The app is missing these permissions: ' + res.missingScopes.join(', ') + '. Add them to the app version, release it, then connect again.');
       if (res.location !== 'ok') warn.push(res.location);
+      if (res.orders !== 'ok') warn.push('Orders cannot be read yet (' + res.orders + '). Check step 3 (protected customer data) and the order permissions.');
       toast(warn.length ? 'Connected, but: ' + warn.join(' ') : 'Website connected.', warn.length ? 'error' : 'ok');
       drawWebsite(box);
     } catch (e) {
@@ -116,13 +124,136 @@ function connectForm(box) {
   } }, icon('globe'), 'Connect');
   const steps = h('ol', { class: 'small steps' },
     h('li', null, 'Shopify admin → ', h('b', null, 'Settings → Apps → Develop apps'), ' → ', h('b', null, 'Build apps in Dev Dashboard'), '. Create an app called STOCKSHELF.'),
-    h('li', null, 'Create a version with the scopes ', h('span', { class: 'mono' }, 'read_products, write_products, read_inventory, write_inventory, read_locations'), ', and release it.'),
+    h('li', null, 'Create a version with the scopes ', h('span', { class: 'mono' }, 'read_products, write_products, read_inventory, write_inventory, read_locations, ' +
+      'read_orders, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders'), ', and release it.'),
+    h('li', null, 'In the app\'s ', h('b', null, 'Settings → Access requests → Protected customer data access'), ', request ', h('b', null, 'protected customer data'),
+      ' (level 1 is enough: STOCKSHELF reads orders, not names or addresses).'),
     h('li', null, h('b', null, 'Install'), ' the app on the Khwaish store.'),
-    h('li', null, 'Open the app\'s ', h('b', null, 'Settings'), ', copy the Client ID and Client secret into the boxes below.'));
+    h('li', null, 'Open the app\'s ', h('b', null, 'Settings'), ', copy the Client ID and Client secret into the boxes below. Never send the secret in a chat or an email.'));
   const form = h('div', { class: 'connect' }, steps, id, secret, go,
     h('p', { class: 'help' }, 'The secret is checked with Shopify and saved inside your sheet\'s script. It is never shown again, here or anywhere.'));
   return S.me.website ? h('details', null, h('summary', null, 'Change the Shopify keys'), form) : form;
 }
+
+/* ------------------------------------------------------------------ website check */
+
+function drawCheck(box) {
+  const go = h('button', { class: 'btn', disabled: !S.me.website, onclick: () => run() }, icon('globe'), 'Check website counts');
+  put(box, h('h2', null, 'Website check'),
+    h('p', { class: 'help' }, 'Compares every size\'s count on the website with STOCKSHELF\'s (pieces in hand, plus what is kept for pre-orders). ' +
+      'Run it after connecting the website, and now and then to catch changes made in Shopify.'), go);
+
+  async function run() {
+    go.disabled = true;
+    put(box, h('h2', null, 'Website check'), h('p', { class: 'muted' }, 'Checking every size (this takes a little while)…'));
+    let res;
+    try { res = await call('websiteCheck', {}); } catch (e) { toast(e.message, 'error'); drawCheck(box); return; }
+    const counts = res.mismatches.filter((m) => m.kind === 'count');
+    const pre = res.mismatches.filter((m) => m.kind === 'preorder');
+    put(box, h('h2', null, 'Website check'),
+      h('p', null, res.checked, ' sizes checked at ', String(res.at).slice(11, 16), '. ',
+        counts.length || pre.length ? '' : h('span', { class: 'ok' }, icon('check'), ' Everything agrees.')),
+      counts.length ? group('Counts that differ', 'The website shows a different number from the pieces STOCKSHELF has.', counts) : null,
+      pre.length ? group('Pre-order sizes shown as sold out', 'STOCKSHELF keeps 1 on the website for pre-order sizes, so customers can order them. ' +
+        'Making these match makes them orderable again. Leave them if they are sold out on purpose.', pre) : null,
+      res.more ? h('p', { class: 'small muted' }, '…and ', res.more, ' more. Fix these, then check again.') : null,
+      h('button', { class: 'btn small', onclick: () => run() }, icon('sync'), 'Check again'));
+  }
+
+  function group(title, help, list) {
+    const pick = new Set(list.map((m) => m.code));
+    const btn = h('button', { class: 'btn primary' }, 'Make the website match (' + pick.size + ')');
+    const refresh = () => { btn.textContent = 'Make the website match (' + pick.size + ')'; btn.disabled = !pick.size; };
+    btn.addEventListener('click', async () => {
+      const codes = [...pick];
+      const ok = await dialog('Change ' + codes.length + ' sizes on the website?', h('p', null, 'Each size\'s website count is set to STOCKSHELF\'s number. This is noted in each size\'s history.'),
+        [{ label: 'Change them', value: true, kind: 'primary' }, { label: 'Cancel', value: false }]);
+      if (!ok) return;
+      btn.disabled = true;
+      let fixed = 0, bad = 0;
+      for (let i = 0; i < codes.length; i += 100) {
+        try {
+          const out = await call('websiteFix', { codes: codes.slice(i, i + 100) });
+          out.forEach((x) => { if (String(x.result).startsWith('ok')) fixed++; else bad++; });
+        } catch (e) { toast(e.message, 'error'); break; }
+      }
+      toast(`${fixed} sizes changed on the website${bad ? ', ' + bad + ' could not be' : ''}.`, bad ? 'error' : 'ok');
+      drawCheck(box);
+    });
+    return h('div', { class: 'check-group' },
+      h('h3', null, title, ' ', h('span', { class: 'badge badge-pre' }, list.length)),
+      h('p', { class: 'help' }, help),
+      h('div', { class: 'table-wrap check-table' }, h('table', { class: 'table' },
+        h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Code'), h('th', null, 'Design'), h('th', { class: 'num' }, 'STOCKSHELF'), h('th', { class: 'num' }, 'Website'))),
+        h('tbody', null, list.map((m) => h('tr', null,
+          h('td', null, h('input', { type: 'checkbox', checked: true, 'aria-label': 'Change ' + m.code,
+            onchange: (e) => { if (e.target.checked) pick.add(m.code); else pick.delete(m.code); refresh(); } })),
+          h('td', { class: 'mono' }, m.code), h('td', { class: 'small' }, m.title, ' · ', [m.colour, m.size].filter(Boolean).join(' · ')),
+          h('td', { class: 'num' }, h('b', null, m.expected)), h('td', { class: 'num' }, m.website)))))),
+      btn);
+  }
+}
+
+/* ------------------------------------------------------------------ online orders */
+
+function drawOrders(box) {
+  const st = S.me.settings;
+  const from = h('input', { class: 'input', value: st['Online orders from'] || '', placeholder: '2026-12-12 22:53' });
+  const sheet = h('input', { class: 'input mono', value: st['Barcode sheet ID'] || '', placeholder: 'Paste the Barcode COD sheet link' });
+  const low = h('input', { class: 'input num-in', type: 'number', min: 0, max: 50, value: st['Low stock at'] === undefined ? 1 : st['Low stock at'] });
+  const save = h('button', { class: 'btn primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      S.me.settings = await call('settingsSave', { values: { 'Online orders from': from.value.trim(), 'Barcode sheet ID': sheet.value.trim(), 'Low stock at': low.value } });
+      toast('Saved.', 'ok');
+      drawOrders(box);
+    } catch (e) { toast(e.message, 'error'); save.disabled = false; }
+  } }, 'Save');
+  put(box,
+    h('h2', null, 'Online orders'),
+    h('p', { class: 'help' }, 'Website orders placed from this time on take their pieces off CP Tank as soon as they come in (checked every 5 minutes). ' +
+      'It should be the time the starting stock was taken from the website.'),
+    field('Online orders from (India time)', from),
+    h('p', { class: 'help' }, 'The Barcode COD sheet gives STOCKSHELF the India Post numbers and the customer\'s name, city and payment for packing. ' +
+      'STOCKSHELF only reads it, and keeps none of it.'),
+    field('Barcode sheet', sheet),
+    h('p', { class: 'help' }, 'Reports list sizes that sell and have this many pieces or fewer left as "running low".'),
+    field('Low stock at', low),
+    save);
+}
+
+/* ------------------------------------------------------------------ safety and the admin log */
+
+function drawSafety(box) {
+  const v = S.me.apiVersion;
+  put(box,
+    h('h2', null, icon('shield'), ' Safety'),
+    h('ul', { class: 'plain small safety' },
+      h('li', null, 'Keep the master sheet shared with the owner only (General access: ', h('b', null, 'Restricted'), '). Staff never need the sheet: they use STOCKSHELF.'),
+      h('li', null, 'Turn on 2-step verification for every Google account that owns or edits the sheets, and for GitHub.'),
+      v ? h('li', null, 'Website link uses Shopify version ', h('b', null, v.version), '. Shopify keeps it working until about ', h('b', null, v.until), ': update it before then.') : null),
+    h('button', { class: 'btn danger', onclick: async () => {
+      const ok = await dialog('Sign everyone out?', h('p', null, 'Everyone, you included, must sign in with Google again. Use this if a phone is lost or someone left.'),
+        [{ label: 'Sign everyone out', value: true, kind: 'danger' }, { label: 'Cancel', value: false }]);
+      if (!ok) return;
+      try { await call('signOutEveryone', {}); toast('Everyone is signed out.', 'ok'); } catch (e) { toast(e.message, 'error'); }
+    } }, icon('logout'), 'Sign everyone out'),
+    h('hr'),
+    h('details', { ontoggle: (e) => { if (e.target.open) loadLog(); } }, h('summary', null, 'Admin log: who changed settings, people and the website'), logBox));
+
+  async function loadLog() {
+    put(logBox, h('p', { class: 'muted' }, 'Loading…'));
+    try {
+      const rows = await call('adminLog', { limit: 300 });
+      put(logBox, rows.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('thead', null, h('tr', null, h('th', null, 'When'), h('th', null, 'Who'), h('th', null, 'What'), h('th', null, 'Details'))),
+        h('tbody', null, rows.map((r) => h('tr', null, h('td', { class: 'nowrap small' }, String(r.time).slice(0, 16)),
+          h('td', { class: 'small' }, String(r.user).split('@')[0]), h('td', null, r.what), h('td', { class: 'small' }, r.details))))))
+        : h('p', { class: 'muted' }, 'Nothing yet.'));
+    } catch (e) { put(logBox, h('p', { class: 'error' }, e.message)); }
+  }
+}
+const logBox = h('div');
 
 /* ------------------------------------------------------------------ people */
 
@@ -174,13 +305,13 @@ function drawMore(box) {
   const def = S.me.settings['Default design type'] || 'Ready to ship';
   put(box, 
     h('h2', null, 'Products and codes'),
-    h('p', { class: 'help' }, 'New products on the website get their codes every night at about 11:30 pm, after the product sheet refresh. Press this to do it now.'),
+    h('p', { class: 'help' }, 'New products on the website get their codes every night at about 11:30 pm. Press this to do it now: a product added today gets its codes at once.'),
     h('button', { class: 'btn', onclick: async (e) => {
       e.target.disabled = true;
       try {
         const res = await call('refreshCodes', {});
         await catalog.refresh();
-        toast(`${res.newDesigns} new designs, ${res.newSizes} new sizes.`, 'ok');
+        toast(`${res.newDesigns} new designs, ${res.newSizes} new sizes (from ${res.from === 'Shopify' ? 'the website' : 'the Products tab'}).`, 'ok');
       } catch (err) { toast(err.message, 'error'); }
       e.target.disabled = false;
     } }, icon('sync'), 'Check for new products'),
@@ -195,5 +326,5 @@ function drawMore(box) {
       })),
     h('p', { class: 'help' }, 'To change one design, open it in Find and tap its type.'),
     h('hr'),
-    h('p', { class: 'small muted' }, 'Everything STOCKSHELF knows is in the master product sheet, in the tabs whose names start with SS_. That sheet is the only copy: keep its sharing limited to the owner.'));
+    h('p', { class: 'small muted' }, 'Everything STOCKSHELF knows is in the master product sheet, in the tabs whose names start with SS_. That sheet is the only copy.'));
 }
