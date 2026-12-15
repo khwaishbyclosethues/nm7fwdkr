@@ -1,6 +1,6 @@
 // STOCKSHELF: start-up, sign-in, the tab bar and moving between screens.
 import { h, put, add, clear, icon, toast, dialog } from './ui.js';
-import { call, me, cachedMe, catalog, queue, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded } from './api.js';
+import { call, me, cachedMe, catalog, queue, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded, onSignIn } from './api.js';
 import { S, can, go } from './state.js';
 import { listenForWedge } from './scanner.js';
 import { renderScan, stopCamera } from './screens/scan.js';
@@ -19,7 +19,16 @@ let cleanup = null;
 
 /* ------------------------------------------------------------------ sign-in */
 
+let onSignInScreen = false;
+// Google's button hands the sign-in back here: leave the sign-in screen and open STOCKSHELF.
+onSignIn(() => {
+  if (!onSignInScreen) return; // a quiet renewal while STOCKSHELF is open: nothing to do
+  onSignInScreen = false;
+  start();
+});
+
 function showSignIn(message) {
+  onSignInScreen = true;
   stopCamera();
   if (cleanup) { cleanup(); cleanup = null; }
   const btn = h('div', { class: 'gbtn' });
@@ -27,7 +36,7 @@ function showSignIn(message) {
   const dev = CFG.DEV_LOGIN ? h('form', { class: 'dev-login', onsubmit: (e) => {
     e.preventDefault();
     const email = e.target.email.value.trim();
-    if (email) { setCredential('tok:' + email); start(); }
+    if (email) setCredential('tok:' + email);
   } }, h('p', { class: 'small muted' }, 'Test mode: sign in as'),
   h('input', { class: 'input', name: 'email', type: 'email', placeholder: 'name@example.com', 'aria-label': 'Email' }),
   h('button', { class: 'btn primary' }, 'Sign in')) : null;

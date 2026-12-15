@@ -38,6 +38,13 @@ export function setCredential(jwt) {
   const w = signInWaiters;
   signInWaiters = [];
   w.forEach((f) => f(token));
+  signInListeners.forEach((f) => f(token));
+}
+
+const signInListeners = new Set();
+/** Runs fn each time Google hands back a sign-in (from the button, or a quiet renewal). */
+export function onSignIn(fn) {
+  signInListeners.add(fn);
 }
 
 export function currentUser() {
