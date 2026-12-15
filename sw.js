@@ -1,7 +1,7 @@
 // Keeps STOCKSHELF's own screen files on the phone so it opens without a signal.
 // Always asks the network first (so updates arrive at once) and uses the saved copy only when offline.
 // Only this site's own files are kept: never the sheet's data, sign-in, or anything from other sites.
-const CACHE = 'stockshelf-v5';
+const CACHE = 'stockshelf-v6';
 const SHELL = ['./', 'index.html', 'config.js', 'css/app.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png',
   'js/app.js', 'js/api.js', 'js/ui.js', 'js/state.js', 'js/components.js', 'js/scanner.js', 'js/code128.js', 'js/stickers.js', 'js/charts.js',
   'js/screens/scan.js', 'js/screens/find.js', 'js/screens/orders.js', 'js/screens/tailors.js', 'js/screens/labels.js',

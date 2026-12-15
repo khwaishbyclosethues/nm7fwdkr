@@ -166,7 +166,14 @@ function salesReport(view) {
     put(out, h('p', { class: 'muted' }, 'Loading…'));
     try {
       const r = await call('summary', { from, to });
-      if (mine === seq) draw(r);
+      if (mine !== seq) return;
+      // The sheet still has the code from before the charts: say what to do instead of failing.
+      if (!r || !r.prev) {
+        put(out, h('section', { class: 'card' }, h('h2', null, 'The sheet needs the new code'),
+          h('p', null, 'These charts need the latest STOCKSHELF code in the master sheet. An admin can do it with steps 1, 2, 4, 6 and 7 of the setup guide (paste the code, save, publish a new version). Then open this page again.')));
+        return;
+      }
+      draw(r);
     } catch (e) {
       if (mine === seq) put(out, h('p', { class: 'error' }, e.message));
     }
@@ -193,7 +200,7 @@ function salesReport(view) {
         stat('Orders', t.orders, delta(t.orders, pv.orders, vs), 'Website and WhatsApp / IG / other'),
         t.bills || pv.bills ? stat('Exhibition bills', t.bills, delta(t.bills, pv.bills, vs)) : null,
         stat('Average a day', one(t.pieces / r.nDays), delta(t.pieces / r.nDays, pv.pieces / r.nDays, vs), 'pieces'),
-        r.nDays > 1 ? stat('Best day', best ? best.pieces : 0, null, best ? longDay(best.day) : 'Nothing sold') : null,
+        r.nDays > 1 && best ? stat('Best day', best.pieces, null, longDay(best.day)) : null,
         t.orders ? stat('Pieces per order', one(t.orderPieces / t.orders), null, 'Website and WhatsApp / IG / other') : null,
         t.bills ? stat('Pieces per bill', one(t.billPieces / t.bills), null, 'Exhibition') : null,
         stat('Returns', t.returns, delta(t.returns, pv.returns, vs, true), share(t.returns, t.pieces)),
