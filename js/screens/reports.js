@@ -4,6 +4,7 @@ import { catalog, call } from '../api.js';
 import { S, can, recall, remember } from '../state.js';
 import { historyTable, actionName, locKey } from '../components.js';
 import { seg, field } from './scan.js';
+import { pie, dayGraph, splitBar, lengthBar, sizeSlices, longDay, CHANNELS, PLACE_COLORS, OTHER, SOLD, IN_HAND } from '../charts.js';
 
 export function renderReports(view, tab) {
   tab = ['today', 'sales', 'stock', 'changes'].includes(tab) ? tab : 'today';
@@ -74,6 +75,11 @@ function todayReport(view) {
       h('div', { class: 'two-col' },
         h('div', null,
           card('Sales', [
+            pieces ? pie({ size: 140, label: 'Pieces sold by where', parts: [
+              { label: 'Website', value: s.website.pieces, color: CHANNELS[0].color },
+              { label: CHANNELS[1].label, value: s.typed.pieces, color: CHANNELS[1].color },
+              { label: 'Exhibition', value: ex ? ex.pieces : 0, color: CHANNELS[2].color },
+              { label: 'Shop', value: s.shop, color: CHANNELS[3].color }] }) : null,
             line('Website: ' + s.website.orders + (s.website.orders === 1 ? ' order' : ' orders'), s.website.orders ? s.website.pieces + ' pcs' : 0, '#orders'),
             line('WhatsApp / Instagram: ' + s.typed.orders + (s.typed.orders === 1 ? ' order' : ' orders'), s.typed.orders ? s.typed.pieces + ' pcs' : 0, '#orders'),
             line('Shop sales', s.shop ? s.shop + ' pcs' : 0),
@@ -167,47 +173,83 @@ function salesReport(view) {
   }
 
   function draw(r) {
-    const t = r.totals;
-    const maxDay = Math.max(1, ...r.days.map((d) => d.pieces));
+    const t = r.totals, pv = r.prev;
+    const vs = r.nDays === 1 ? 'vs the day before' : 'vs the ' + r.nDays + ' days before';
+    const best = r.days.reduce((b, d) => (d.pieces > (b ? b.pieces : 0) ? d : b), null);
     const design = (pid) => catalog.designs.get(String(pid));
+    const inHand = {};
+    for (const z of catalog.sizes) inHand[z.productId] = (inHand[z.productId] || 0) + (z.total || 0);
+    const thumb = (pid) => {
+      const cd = design(pid);
+      return cd && cd.image ? h('img', { src: shopifyImg(cd.image, 100), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-empty' });
+    };
+    const name = (x) => [x.no ? designNo(x.no) + ' ' : '', x.title || (design(x.pid) || {}).title || ''];
+    const top = r.topDesigns.slice(0, 10);
+    // A design among the top sellers is never also called slow (it happens when there are few designs).
+    const slow = r.slowSellers.filter((d) => !top.some((x) => x.pid === d.pid));
     put(out,
       h('div', { class: 'tiles' },
-        tile('Pieces sold', t.pieces), tile('Website', t.online), tile('Shop', t.shop), tile('Exhibition', t.event || 0),
-        tile('WhatsApp / IG and other orders', t.other), tile('Returns', t.returns), tile('At website price', money(Math.round(t.value)))),
-      t.pieces ? null : h('div', { class: 'card empty' }, icon('chart', 'big'), h('p', null, 'Nothing sold in these days.')),
-      r.topDesigns.length ? h('section', { class: 'card' },
-        h('h2', null, 'Best designs'),
-        h('ol', { class: 'top-list' }, r.topDesigns.slice(0, 15).map((d, i) => {
-          const cd = design(d.pid);
-          return h('li', { class: 'top-item' + (i < 2 ? ' top-best' : '') },
-            h('span', { class: 'rank' }, i + 1),
-            cd && cd.image ? h('img', { src: shopifyImg(cd.image, 100), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-empty' }),
-            h('a', { class: 'grow', href: '#find/' + d.pid },
-              h('div', { class: 'ellipsis' }, d.no ? designNo(d.no) + ' ' : '', d.title),
-              h('div', { class: 'small muted' }, d.online ? d.online + ' website' : '', d.online && d.shop ? ' · ' : '', d.shop ? d.shop + ' shop / other' : '',
-                d.type ? ' · ' + d.type : '')),
-            h('div', { class: 'top-num' }, h('b', null, d.pieces), h('div', { class: 'small muted' }, money(Math.round(d.value)))));
-        }))) : null,
-      r.days.length > 1 && t.pieces ? h('section', { class: 'card' }, h('h2', null, 'Pieces per day'),
-        h('div', { class: 'day-bars' }, r.days.map((d) => h('div', { class: 'day-bar', title: d.day + ': ' + d.pieces },
-          h('span', { class: 'day-label small muted' }, d.day.slice(5)),
-          h('span', { class: 'day-fill', style: { width: (d.pieces / maxDay) * 100 + '%' } }),
-          h('span', { class: 'small' }, d.pieces))))) : null,
+        stat('Pieces sold', t.pieces, delta(t.pieces, pv.pieces, vs)),
+        stat('Orders', t.orders, delta(t.orders, pv.orders, vs), 'Website and WhatsApp / IG / other'),
+        t.bills || pv.bills ? stat('Exhibition bills', t.bills, delta(t.bills, pv.bills, vs)) : null,
+        stat('Average a day', one(t.pieces / r.nDays), delta(t.pieces / r.nDays, pv.pieces / r.nDays, vs), 'pieces'),
+        r.nDays > 1 ? stat('Best day', best ? best.pieces : 0, null, best ? longDay(best.day) : 'Nothing sold') : null,
+        t.orders ? stat('Pieces per order', one(t.orderPieces / t.orders), null, 'Website and WhatsApp / IG / other') : null,
+        t.bills ? stat('Pieces per bill', one(t.billPieces / t.bills), null, 'Exhibition') : null,
+        stat('Returns', t.returns, delta(t.returns, pv.returns, vs, true), share(t.returns, t.pieces)),
+        stat('Damaged', t.damaged, delta(t.damaged, pv.damaged, vs, true), share(t.damaged, t.pieces)),
+        stat('Worth at website price', money(Math.round(t.value)))),
+      t.pieces ? h('div', { class: 'two-col' },
+        h('section', { class: 'card' }, h('h2', null, 'Where it sold'),
+          pie({ label: 'Pieces sold by where', parts: CHANNELS.map((c) => ({ label: c.label, value: t[c.key], color: c.color })) })),
+        h('section', { class: 'card' }, h('h2', null, 'Sizes sold'), pie({ label: 'Pieces sold by size', parts: sizeSlices(r.bySize) })))
+        : h('div', { class: 'card empty' }, icon('chart', 'big'), h('p', null, 'Nothing sold in these days.')),
+      r.days.length > 1 && t.pieces ? h('section', { class: 'card' }, h('h2', null, r.days.length > 62 ? 'Pieces sold each week' : 'Pieces sold each day'),
+        dayGraph({ days: r.days })) : null,
       h('div', { class: 'two-col' },
         h('div', null,
-          r.topSizes.length ? h('section', { class: 'card' }, h('h2', null, 'Best sizes'), smallTable(['Code', 'Colour / size', 'Sold', 'In hand'],
-            r.topSizes.slice(0, 15).map((x) => [h('span', { class: 'mono' }, x.code), [x.colour, x.size].filter(Boolean).join(' · '), h('b', null, x.pieces), x.stock]))) : null,
-          r.runningLow.length ? h('section', { class: 'card' }, h('h2', null, 'Selling, and running low'),
-            h('p', { class: 'help' }, 'Ready-to-ship sizes that sold in these days and have ', r.lowAt, ' or fewer pieces in hand now.'),
-            smallTable(['Code', 'Colour / size', 'Sold', 'In hand'],
-              r.runningLow.map((x) => [h('span', { class: 'mono' }, x.code), [x.colour, x.size].filter(Boolean).join(' · '), x.pieces, h('b', { class: 'warnc' }, x.stock)]))) : null),
+          top.length ? h('section', { class: 'card' },
+            h('h2', null, 'Top sellers'),
+            h('ol', { class: 'top-list' }, top.map((d, i) => h('li', { class: 'top-item' + (i < 2 ? ' top-best' : '') },
+              h('span', { class: 'rank' }, i + 1),
+              thumb(d.pid),
+              h('a', { class: 'grow', href: '#find/' + d.pid },
+                h('div', { class: 'ellipsis' }, name(d)),
+                h('div', { class: 'small muted' }, 'In hand now: ', inHand[d.pid] || 0, d.type ? ' · ' + d.type : ''),
+                lengthBar(d.pieces, top[0].pieces)),
+              h('div', { class: 'top-num' }, h('b', null, d.pieces), h('div', { class: 'small muted' }, 'sold')))))) : null,
+          slow.length ? h('section', { class: 'card' },
+            h('h2', null, 'Slow sellers'),
+            h('p', { class: 'help' }, 'Ready-to-ship designs on the website with pieces in hand that sold the least in these days for what is in hand. ',
+              keyDot(SOLD, 'sold'), ' ', keyDot(IN_HAND, 'still in hand')),
+            h('ol', { class: 'top-list' }, slow.map((d) => h('li', { class: 'top-item' },
+              thumb(d.pid),
+              h('a', { class: 'grow', href: '#find/' + d.pid },
+                h('div', { class: 'ellipsis' }, name(d)),
+                h('div', { class: 'small muted' }, 'In hand ', d.stock, ' · sold ', d.sold),
+                splitBar([{ label: 'Sold', value: d.sold, color: SOLD }, { label: 'In hand', value: d.stock, color: IN_HAND }])),
+              h('div', { class: 'top-num' }, h('b', null, d.stock), h('div', { class: 'small muted' }, 'in hand')))))) : null),
         h('div', null,
-          r.notSelling.length ? h('section', { class: 'card' }, h('h2', null, 'In hand, did not sell'),
-            h('p', { class: 'help' }, 'Designs with the most pieces in hand and no sale in these days.'),
-            smallTable(['Design', 'In hand'], r.notSelling.map((x) => [h('a', { href: '#find/' + x.pid }, x.no ? designNo(x.no) + ' ' : '', x.title), x.stock]))) : null,
+          h('section', { class: 'card' },
+            h('h2', null, 'In demand, running low'),
+            h('p', { class: 'help' }, 'Ready-to-ship sizes that sold in these days and will run out within 14 days at this pace (or have ', r.lowAt,
+              ' or fewer left), and sizes that orders are waiting for. Make or order these first. ', keyDot(SOLD, 'sold'), ' ', keyDot(IN_HAND, 'in hand')),
+            r.runningLow.length ? h('ol', { class: 'top-list' }, r.runningLow.map((x) => h('li', { class: 'top-item' },
+              thumb(x.pid),
+              h('a', { class: 'grow', href: '#find/' + x.pid },
+                h('div', { class: 'ellipsis' }, name(x)),
+                h('div', { class: 'small muted' }, h('span', { class: 'mono' }, x.code), ' · ', [x.colour, x.size].filter(Boolean).join(' · ')),
+                h('div', { class: 'small' }, 'Sold ', x.pieces, ' · in hand ', x.stock, x.waiting ? ' · orders waiting ' + x.waiting : '', ' ', lowFlag(x)),
+                splitBar([{ label: 'Sold', value: x.pieces, color: SOLD }, { label: 'In hand', value: x.stock, color: IN_HAND }])))))
+              : h('p', { class: 'small muted' }, 'Nothing is running low.')),
+          r.topSizes.length ? h('section', { class: 'card' }, h('h2', null, 'Best sizes'), smallTable(['Size', 'Sold', 'In hand'], 2,
+            r.topSizes.slice(0, 15).map((x) => [h('div', null, h('span', { class: 'mono' }, x.code),
+              h('div', { class: 'small muted' }, [x.colour, x.size].filter(Boolean).join(' · '))), h('b', null, x.pieces), x.stock]))) : null,
           r.people.length ? h('section', { class: 'card' }, h('h2', null, 'Who did what'),
-            smallTable(['Person', 'Changes', 'Scanned', 'Typed', 'Hand'],
-              r.people.map((p) => [String(p.user).split('@')[0], p.changes, p.scanned, p.typed, p.manual]))) : null)));
+            r.people.map((p) => h('div', { class: 'day-line' },
+              h('span', { class: 'grow' }, String(p.user).split('@')[0],
+                h('div', { class: 'small muted' }, [p.scanned && p.scanned + ' scanned', p.typed && p.typed + ' typed', p.manual && p.manual + ' by hand'].filter(Boolean).join(' · '))),
+              h('b', null, p.changes + (p.changes === 1 ? ' change' : ' changes'))))) : null)));
   }
 
   drawControls();
@@ -215,18 +257,51 @@ function salesReport(view) {
   return null;
 }
 
-function smallTable(head, rows) {
+/** A small table; the last `nums` columns hold numbers and sit to the right. */
+function smallTable(head, nums, rows) {
+  const cls = (i) => (i >= head.length - nums ? 'num' : '');
   return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-    h('thead', null, h('tr', null, head.map((x, i) => h('th', { class: i >= head.length - (head.length > 3 ? 3 : 2) && i > 0 ? 'num' : '' }, x)))),
-    h('tbody', null, rows.map((r) => h('tr', null, r.map((c, i) => h('td', { class: i >= head.length - (head.length > 3 ? 3 : 2) && i > 0 ? 'num' : '' }, c)))))));
+    h('thead', null, h('tr', null, head.map((x, i) => h('th', { class: cls(i) }, x)))),
+    h('tbody', null, rows.map((r) => h('tr', null, r.map((c, i) => h('td', { class: cls(i) }, c)))))));
+}
+
+const one = (n) => (Math.round(n * 10) / 10).toLocaleString('en-IN');
+const share = (n, of) => (of ? Math.round((n / of) * 1000) / 10 + '% of pieces sold' : 'No pieces sold');
+
+/** Up or down against the days before, in words and an arrow, so it does not rely on colour. */
+function delta(cur, prev, vs, upIsBad) {
+  if (!cur && !prev) return null;
+  if (!prev) return { text: '▲ up from 0 ' + vs, tone: upIsBad ? 'bad' : 'good' };
+  const pct = Math.round(((cur - prev) / prev) * 100);
+  if (!pct) return { text: 'Same as ' + vs.replace(/^vs /, ''), tone: 'same' };
+  const up = pct > 0;
+  return { text: (up ? '▲ ' : '▼ ') + Math.abs(pct) + '% ' + vs, tone: up === !upIsBad ? 'good' : 'bad' };
+}
+
+function stat(label, value, d, sub) {
+  return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value),
+    sub ? h('div', { class: 'tile-sub' }, sub) : null,
+    d ? h('div', { class: 'delta ' + d.tone }, d.text) : null);
+}
+
+function keyDot(color, label) {
+  return h('span', { class: 'nowrap' }, h('span', { class: 'sw-inline', style: { background: color } }), ' ', label);
+}
+
+function lowFlag(x) {
+  if (x.waiting > x.stock) return h('span', { class: 'flag bad' }, '⚠ Orders waiting, not in hand');
+  if (x.stock <= 0) return h('span', { class: 'flag bad' }, '⚠ Out of stock');
+  if (x.daysLeft === null) return null;
+  return h('span', { class: 'flag warn' }, x.daysLeft <= 0 ? '⚠ Runs out today' : '⚠ About ' + x.daysLeft + (x.daysLeft === 1 ? ' day left' : ' days left'));
 }
 
 function stockReport(view) {
   const st = recall('rstock', { q: '', type: 'all', place: 'all', proof: 'all', inStock: true });
   const tiles = h('div', { class: 'tiles' });
+  const placeBox = h('section', { class: 'card' });
   const controls = h('section', { class: 'card' });
   const tableBox = h('div');
-  add(view, tiles, controls, tableBox);
+  add(view, tiles, placeBox, controls, tableBox);
   let shown = 300;
 
   function filtered() {
@@ -267,6 +342,12 @@ function stockReport(view) {
         h('div', { class: 'legend small' }, ['scan', 'typed', 'manual', 'imported'].map((p) =>
           h('span', null, proofMark(p, true), ' ', byProof(p)))),
         h('div', { class: 'small muted' }, pct + '% of pieces proven by a scan. "From website" pieces are the starting numbers, not checked yet.')));
+    put(placeBox, h('h2', null, 'Where the pieces are'),
+      pie({ label: 'Pieces by place', unit: sum((s) => s.damaged) ? 'in all' : 'pieces', parts: [
+        { label: 'CP Tank', value: sum((s) => s.cp), color: PLACE_COLORS.cp },
+        { label: 'Kolkata', value: sum((s) => s.kol), color: PLACE_COLORS.kol },
+        { label: 'Damaged, kept aside', value: sum((s) => s.damaged), color: OTHER }] }),
+      h('p', { class: 'small' }, h('a', { href: '#reports/sales' }, 'Top sellers, slow sellers and what is running low are in Sales')));
   }
 
   function drawControls() {
