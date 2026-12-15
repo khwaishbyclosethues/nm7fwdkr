@@ -1,7 +1,9 @@
 // Reading barcodes: the phone camera, and USB or Bluetooth scanners (they type the code fast and press Enter).
 
-const SAME_CODE_GAP = 1200; // ms a code must be out of view before the same code counts again
+const SAME_CODE_GAP = 1200; // ms a code must be out of the box before the same code counts again
 const AFTER_SCAN_PAUSE = 900; // ms after any accepted scan before the next one
+const STEADY_READS = 2; // a sticker counts once it is read this many times in a row (not while the camera sweeps past)
+const STEADY_TIME = 700; // ms: reads further apart than this do not count as in a row
 
 let zxing = null;
 async function zxingReader() {
@@ -42,6 +44,7 @@ export class CameraScanner {
     this.pauseUntil = 0;
     this.canvas = document.createElement('canvas');
     this.busy = false;
+    this.steady = null; // { code, n, at }: the sticker nearest the middle and how many reads in a row
   }
 
   async start() {
@@ -106,46 +109,106 @@ export class CameraScanner {
     }, this.detector ? 90 : 140);
   }
 
-  async read() {
+  /**
+   * The part of the video picture inside the white guide box, in video pixels. The video fills its
+   * box (object-fit: cover), so part of the picture can be cut off at the sides or top.
+   */
+  guideBox() {
     const v = this.video;
-    if (this.detector) {
-      const found = await this.detector.detect(v);
-      return found.map((b) => b.rawValue);
+    const w = v.videoWidth, hgt = v.videoHeight;
+    const guide = v.parentElement && v.parentElement.querySelector('.cam-guide');
+    const er = v.getBoundingClientRect();
+    const gr = guide ? guide.getBoundingClientRect() : null;
+    if (!gr || !er.width || !er.height || !gr.width) {
+      return { x0: w * 0.08, x1: w * 0.92, y0: hgt * 0.3, y1: hgt * 0.7 }; // not on screen: the middle band
     }
-    // Read the middle band of the picture, where the guide box is: faster than the whole frame.
-    const w = v.videoWidth;
-    const hgt = v.videoHeight;
-    const bandH = Math.round(hgt * 0.45);
-    const scale = Math.min(1, 1280 / w);
-    this.canvas.width = Math.round(w * scale);
-    this.canvas.height = Math.round(bandH * scale);
-    const ctx = this.canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(v, 0, (hgt - bandH) / 2, w, bandH, 0, 0, this.canvas.width, this.canvas.height);
-    const img = ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
-    const m = await zxingReader();
-    const out = await m.readBarcodes(img, { formats: ['Code128'], tryHarder: true, maxNumberOfSymbols: 1 });
-    return out.filter((r) => r.isValid).map((r) => r.text);
+    const scale = Math.max(er.width / w, er.height / hgt);
+    const ox = (er.width - w * scale) / 2, oy = (er.height - hgt * scale) / 2;
+    const fx = (x) => Math.max(0, Math.min(w, (x - er.left - ox) / scale));
+    const fy = (y) => Math.max(0, Math.min(hgt, (y - er.top - oy) / scale));
+    return { x0: fx(gr.left), x1: fx(gr.right), y0: fy(gr.top), y1: fy(gr.bottom) };
   }
 
+  /** The codes whose middle is inside the guide box, the one nearest the middle of the box first. */
+  async read() {
+    const v = this.video;
+    const box = this.guideBox();
+    const found = []; // { code, x, y } in video pixels
+    if (this.detector) {
+      for (const b of await this.detector.detect(v)) {
+        const r = b.boundingBox;
+        found.push({ code: b.rawValue, x: r ? r.x + r.width / 2 : NaN, y: r ? r.y + r.height / 2 : NaN });
+      }
+    } else {
+      // Read only around the guide box: faster than the whole picture, and stickers outside it are not seen.
+      const w = v.videoWidth, hgt = v.videoHeight;
+      const bw = box.x1 - box.x0, bh = box.y1 - box.y0;
+      const cx0 = Math.max(0, box.x0 - bw * 0.08), cx1 = Math.min(w, box.x1 + bw * 0.08);
+      const cy0 = Math.max(0, box.y0 - bh * 0.25), cy1 = Math.min(hgt, box.y1 + bh * 0.25);
+      const scale = Math.min(1, 1280 / (cx1 - cx0));
+      this.canvas.width = Math.max(1, Math.round((cx1 - cx0) * scale));
+      this.canvas.height = Math.max(1, Math.round((cy1 - cy0) * scale));
+      const ctx = this.canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(v, cx0, cy0, cx1 - cx0, cy1 - cy0, 0, 0, this.canvas.width, this.canvas.height);
+      const img = ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
+      const m = await zxingReader();
+      const out = await m.readBarcodes(img, { formats: ['Code128'], tryHarder: true, maxNumberOfSymbols: 4 });
+      for (const r of out) {
+        if (!r.isValid) continue;
+        const p = r.position;
+        const pts = p ? [p.topLeft, p.topRight, p.bottomRight, p.bottomLeft].filter(Boolean) : [];
+        const mx = pts.length ? pts.reduce((t, q) => t + q.x, 0) / pts.length : NaN;
+        const my = pts.length ? pts.reduce((t, q) => t + q.y, 0) / pts.length : NaN;
+        found.push({ code: r.text, x: cx0 + mx / scale, y: cy0 + my / scale });
+      }
+    }
+    return pickInBox(found, box);
+  }
+
+  /**
+   * codes: the codes in the guide box, nearest the middle first. At most one piece counts per read:
+   * the sticker nearest the middle, once it has been read STEADY_READS times in a row. A sticker that
+   * was counted does not count again while it stays in the box (and for SAME_CODE_GAP after it leaves).
+   */
   seen(codes) {
     const now = Date.now();
-    for (const raw of codes) {
-      const code = String(raw).trim().toUpperCase();
-      if (!code) continue;
+    const list = codes.map((raw) => String(raw).trim().toUpperCase()).filter(Boolean);
+    // Counted stickers still in the box stay counted, even when another sticker is nearer the middle.
+    for (const code of list) {
       const last = this.lastSeen.get(code);
-      this.lastSeen.set(code, now);
-      if (now < this.pauseUntil) continue;
-      if (last && now - last < SAME_CODE_GAP) continue;
-      this.pauseUntil = now + AFTER_SCAN_PAUSE;
-      this.onCode(code, 'scan');
+      if (last !== undefined && now - last < SAME_CODE_GAP) this.lastSeen.set(code, now);
     }
+    const best = list[0];
+    if (!best) return; // a blurred picture: keep waiting
+    if (this.lastSeen.get(best) === now) { this.steady = null; return; } // the sticker nearest the middle was counted already
+    const st = this.steady;
+    this.steady = st && st.code === best && now - st.at < STEADY_TIME ? { code: best, n: st.n + 1, at: now } : { code: best, n: 1, at: now };
+    if (this.steady.n < STEADY_READS) return;
+    if (now < this.pauseUntil) return; // a new sticker straight after another: it counts once the pause ends
+    this.lastSeen.set(best, now);
+    this.pauseUntil = now + AFTER_SCAN_PAUSE;
+    this.steady = null;
+    this.onCode(best, 'scan');
   }
 
   /** Lets the same code count again straight away (for the "scan next piece" button). */
   reset() {
     this.lastSeen.clear();
     this.pauseUntil = 0;
+    this.steady = null;
   }
+}
+
+/** Keeps the codes whose middle is inside the box, sorted by how near they are to its middle. */
+export function pickInBox(found, box) {
+  const mx = (box.x0 + box.x1) / 2, my = (box.y0 + box.y1) / 2;
+  const located = found.filter((f) => Number.isFinite(f.x) && Number.isFinite(f.y));
+  // A reader that gives no position: trust it only when it saw one code.
+  if (!located.length) return found.length === 1 ? [found[0].code] : [];
+  return located
+    .filter((f) => f.x >= box.x0 && f.x <= box.x1 && f.y >= box.y0 && f.y <= box.y1)
+    .sort((a, b) => Math.hypot(a.x - mx, a.y - my) - Math.hypot(b.x - mx, b.y - my))
+    .map((f) => f.code);
 }
 
 /**

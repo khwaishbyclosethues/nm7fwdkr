@@ -1,5 +1,5 @@
-// The Scan screen: pick what is happening (received, shop sale, packing...), scan pieces, and STOCKSHELF
-// sends each change to the sheet (and the website) in order.
+// The Scan screen: pick what is happening (received, shop sale, packing...), scan pieces onto a list (or save
+// each scan straight away), and STOCKSHELF sends each change to the sheet (and the website) in order.
 import { h, put, add, clear, icon, proofMark, toast, beep, dialog, shopifyImg, designNo } from '../ui.js';
 import { catalog, queue, call } from '../api.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
@@ -18,26 +18,48 @@ export function stopCamera() {
 export function renderScan(view, opts = {}) {
   const allowed = S.me.actions;
   const saved = recall('scan', {});
+  // The list of scanned pieces waiting for Save. Kept on this phone for each person, so it survives
+  // leaving the page, a reload or no signal.
+  const listKey = 'scanList:' + S.me.email;
+  const list = Object.assign({ lines: [], last: '', orderRef: '', returnDamaged: false }, recall(listKey, {}));
   const st = {
     action: allowed.includes(opts.action) ? opts.action : allowed.includes(saved.action) ? saved.action : allowed[0],
     location: S.me.locations.includes(saved.location) ? saved.location : S.me.locations[0],
     toLocation: S.me.locations.includes(saved.toLocation) ? saved.toLocation : S.me.locations[1],
-    mode: saved.mode === 'fast' ? 'fast' : 'check',
+    mode: saved.mode === 'fast' && !list.lines.length ? 'fast' : 'list',
     source: ORDER_SOURCES.some((o) => o.value === saved.source) && saved.source !== 'website' ? saved.source : ORDER_SOURCES[0].value,
-    orderRef: '',
-    returnDamaged: false, // a return that came back damaged goes to the Damaged count
+    orderRef: list.lines.length ? list.orderRef || '' : '',
+    returnDamaged: list.lines.length ? !!list.returnDamaged : false, // a return that came back damaged goes to the Damaged count
     tailor: saved.tailor || '',
     // The action picker folds into one line once chosen, so the camera sits near the top on phones.
     open: !allowed.includes(saved.action) && allowed.length > 1,
-    current: null, // the piece on screen waiting for Save (check mode)
+    current: null, // the piece on screen waiting for Save (hand correction)
     last: null, // the last piece saved in fast mode
   };
+  // A list waiting for Save comes back as it was left, even if someone else used Scan on this phone since.
+  if (list.lines.length && list.action && allowed.includes(list.action) && !['COUNT', 'ADJUST'].includes(list.action)) {
+    st.action = list.action;
+    if (S.me.locations.includes(list.location)) st.location = list.location;
+    if (S.me.locations.includes(list.toLocation)) st.toLocation = list.toLocation;
+    if (ORDER_SOURCES.some((o) => o.value === list.source)) st.source = list.source;
+    st.tailor = list.tailor || '';
+    st.open = false;
+  } else if (list.lines.length && ['COUNT', 'ADJUST'].includes(st.action)) {
+    st.action = allowed.find((a) => !['COUNT', 'ADJUST'].includes(a)) || st.action;
+  }
   if (st.toLocation === st.location) st.toLocation = S.me.locations.find((l) => l !== st.location);
   const count = recall('count', { location: st.location, lines: {} });
 
   function keep() {
     remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source, tailor: st.tailor });
+    if (list.lines.length) saveList();
   }
+  function saveList() {
+    Object.assign(list, { action: st.action, location: st.location, toLocation: st.toLocation, source: st.source, tailor: st.tailor,
+      orderRef: st.orderRef, returnDamaged: st.returnDamaged });
+    remember(listKey, list);
+  }
+  const usesList = () => st.mode === 'list' && !['COUNT', 'ADJUST'].includes(st.action);
 
   const controls = h('section', { class: 'card scan-controls' });
   const camBox = h('section', { class: 'card cam-card' });
@@ -59,7 +81,7 @@ export function renderScan(view, opts = {}) {
         : st.action === 'WRITE_OFF' ? 'From the Damaged count'
           : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ' · damaged, kept aside' : ' · good, back on the shelf') : '')
             + (st.action === 'TAILOR_IN' && st.tailor ? ' · from ' + st.tailor : '');
-      const how = ['COUNT', 'ADJUST'].includes(st.action) ? '' : st.mode === 'fast' ? ' · saves on scan' : '';
+      const how = ['COUNT', 'ADJUST'].includes(st.action) ? '' : st.mode === 'fast' ? ' · saves on scan' : ' · list, then Save';
       put(controls,
         h('div', { class: 'row between' },
           h('div', { class: 'grow' },
@@ -117,23 +139,23 @@ export function renderScan(view, opts = {}) {
       h('p', { class: 'help' }, src.help),
       field('Order no. (optional)', h('input', {
         class: 'input', value: st.orderRef, placeholder: st.source === 'website' ? '#1234' : 'Name or number',
-        oninput: (e) => { st.orderRef = e.target.value; },
+        oninput: (e) => { st.orderRef = e.target.value; if (list.lines.length) saveList(); },
       })));
   }
 
   function returnPicker() {
-    return field('The piece is', seg(['good', 'damaged'], st.returnDamaged ? 'damaged' : 'good', (v) => {
-      st.returnDamaged = v === 'damaged'; drawControls(); drawMiddle();
+    return field(usesList() ? 'The pieces are' : 'The piece is', seg(['good', 'damaged'], st.returnDamaged ? 'damaged' : 'good', (v) => {
+      st.returnDamaged = v === 'damaged'; if (list.lines.length) saveList(); drawControls(); drawMiddle();
     }, ['Good: back on the shelf', 'Damaged: keep aside']));
   }
 
   let tailorNames = recall('tailorNames', []);
   function tailorPicker() {
-    const list = h('datalist', { id: 'tailor-names' }, tailorNames.map((n) => h('option', { value: n })));
+    const names = h('datalist', { id: 'tailor-names' }, tailorNames.map((n) => h('option', { value: n })));
     return h('div', null, field('Tailor (optional)', h('input', {
       class: 'input', list: 'tailor-names', value: st.tailor, placeholder: 'Name', autocomplete: 'off',
       oninput: (e) => { st.tailor = e.target.value.trim(); keep(); },
-    })), list, h('p', { class: 'help' }, 'The piece is ticked off this tailor\'s list (see Tailors).'));
+    })), names, h('p', { class: 'help' }, usesList() ? 'The pieces are ticked off this tailor\'s list (see Tailors).' : 'The piece is ticked off this tailor\'s list (see Tailors).'));
   }
   if (allowed.includes('TAILOR_IN') && can('tailor:view')) {
     call('tailorList', {}).then((r) => {
@@ -144,14 +166,16 @@ export function renderScan(view, opts = {}) {
   }
 
   function modePicker() {
-    return field('After each scan', seg(['check', 'fast'], st.mode, (v) => {
-      if (v === 'fast' && st.current) { toast('Save or cancel the piece on screen first.', 'error'); return; }
+    return field('After each scan', seg(['list', 'fast'], st.mode, (v) => {
+      if (v === 'fast' && list.lines.length) { toast('Save or clear your list first.', 'error'); return; }
       st.mode = v; keep(); drawControls(); drawMiddle();
-    }, ['Show it, then I tap Save', 'Save straight away']));
+    }, ['Put it on a list, then I tap Save', 'Save straight away']));
   }
 
   function setAction(x) {
     if (st.current) { toast('Save or cancel the piece on screen first.', 'error'); return; }
+    // The list can change to another kind of change before Save, but not to a count or a hand correction.
+    if (list.lines.length && ['COUNT', 'ADJUST'].includes(x)) { toast('Save or clear your list first.', 'error'); return; }
     st.action = x;
     st.orderRef = '';
     keep();
@@ -237,27 +261,24 @@ export function renderScan(view, opts = {}) {
       return;
     }
     if (st.action === 'COUNT') { addToCount(s, how); return; }
-    if (st.mode === 'fast' && st.action !== 'ADJUST') {
+    if (st.action === 'ADJUST') {
+      if (st.current) {
+        beep(st.current.s.code === s.code);
+        if (st.current.s.code !== s.code) toast('Save or cancel ' + st.current.s.code + ' first.', 'error');
+        return;
+      }
+      beep(true);
+      st.current = { s, qty: 1, how, counted: can('stock:view') && s[locKey(st.location)] !== null ? s[locKey(st.location)] : '' };
+      drawMiddle();
+      return;
+    }
+    if (st.mode === 'fast') {
       beep(true);
       st.last = { s, item: send(s, 1, how) };
       drawMiddle();
       return;
     }
-    if (st.current) {
-      if (st.current.s.code === s.code && st.action !== 'ADJUST') {
-        st.current.qty += 1;
-        if (how !== 'scan') st.current.how = worse(st.current.how, how);
-        beep(true);
-        drawMiddle();
-      } else {
-        beep(false);
-        toast('Save or cancel ' + st.current.s.code + ' first.', 'error');
-      }
-      return;
-    }
-    beep(true);
-    st.current = { s, qty: 1, how, counted: can('stock:view') && s[locKey(st.location)] !== null ? s[locKey(st.location)] : '' };
-    drawMiddle();
+    addToList(s, how);
   }
   S.codeHandler = onCode;
 
@@ -274,6 +295,7 @@ export function renderScan(view, opts = {}) {
   function drawMiddle() {
     clear(middle);
     if (st.action === 'COUNT') { add(middle, countPanel()); return; }
+    if (usesList()) { add(middle, listPanel()); return; }
     if (st.current) {
       add(middle, currentPanel());
       requestAnimationFrame(() => middle.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
@@ -285,47 +307,136 @@ export function renderScan(view, opts = {}) {
       return;
     }
     add(middle, h('div', { class: 'card empty' }, icon('scan', 'big'), h('p', null,
-      st.mode === 'fast' ? 'Scan pieces one after another. Each scan is saved straight away.' : 'Scan a sticker. The piece shows here; check it, then tap Save.')));
+      st.action === 'ADJUST' ? 'Scan a sticker. The piece shows here; type how many there are, then tap Save.'
+        : 'Scan pieces one after another. Each scan is saved straight away.')));
   }
 
+  /* ---------------------------------------------------------------- the list of scanned pieces */
+
+  function addToList(s, how) {
+    let line = list.lines.find((l) => l.code === s.code);
+    if (line) {
+      line.qty = Math.min(500, line.qty + 1);
+      line.how = worse(line.how, how);
+    } else {
+      line = { code: s.code, qty: 1, how };
+      list.lines.push(line);
+    }
+    line.at = Date.now();
+    list.last = s.code;
+    saveList();
+    beep(true);
+    drawMiddle();
+    // The newest line is at the top of the list, just under the camera: scroll only if it is out of sight.
+    requestAnimationFrame(() => { const f = middle.querySelector('.fresh'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+  }
+
+  function listPanel() {
+    const a = ACTIONS[st.action];
+    const lines = list.lines.slice().sort((x, y) => y.at - x.at); // the last one scanned on top
+    const pieces = lines.reduce((t, l) => t + l.qty, 0);
+    const seeStock = can('stock:view');
+    const lk = locKey(st.location);
+    const rows = lines.map((line) => {
+      const s = catalog.find(line.code);
+      const d = (s && s.design) || {};
+      const fresh = line.code === list.last;
+      const step = (n) => {
+        line.qty = Math.max(1, Math.min(500, line.qty + n));
+        line.how = 'manual';
+        saveList();
+        drawMiddle();
+      };
+      const drop = () => {
+        list.lines = list.lines.filter((l) => l !== line);
+        if (list.last === line.code) list.last = '';
+        saveList();
+        drawMiddle();
+      };
+      const have = s && seeStock && st.action !== 'WRITE_OFF' ? s[lk] : null;
+      const short = a.dir < 0 || st.action === 'TRANSFER' ? have !== null && have !== undefined && have < line.qty : false;
+      return h('div', { class: 'count-line scan-line' + (fresh ? ' fresh' : '') },
+        s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '' }) : h('div', { class: 'thumb-empty' }),
+        h('div', { class: 'grow' },
+          h('div', { class: 'mono small' }, line.code, ' ', proofMark(line.how), fresh ? h('span', { class: 'just' }, 'just scanned') : null),
+          h('div', { class: 'ellipsis' }, s ? designNo(d.no) + ' ' + (d.title || '') : 'This code is not in the product list any more'),
+          h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
+            have !== null && have !== undefined ? h('span', { class: short ? 'warnc' : '' }, ` · ${st.location} has ${have}`) : null)),
+        h('div', { class: 'line-ctl' },
+          h('button', { class: 'btn icon-btn', 'aria-label': 'One less', onclick: () => step(-1) }, icon('minus')),
+          h('span', { class: 'qty' }, line.qty),
+          h('button', { class: 'btn icon-btn', 'aria-label': 'One more', onclick: () => step(1) }, icon('plus')),
+          h('button', { class: 'btn icon-btn ghost', 'aria-label': 'Take ' + line.code + ' off the list', title: 'Take off the list', onclick: drop }, icon('close'))));
+    });
+    const sign = a.dir > 0 ? '+' : a.dir < 0 ? '−' : '';
+    const saveLabel = !pieces ? 'Save' : st.action === 'TRANSFER' ? `Move ${pieces} to ${st.toLocation}` : `Save · ${a.short} ${sign}${pieces}`;
+    return h('div', { class: 'card count scan-list' },
+      h('div', { class: 'row between' }, h('h3', null, 'Your list'),
+        h('span', { class: 'muted' }, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} · ${sizes(lines.length)}`)),
+      lines.length ? h('div', { class: 'count-list' }, rows)
+        : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Scan the pieces one after another. Each one goes on this list; tap Save when you are done.')),
+      h('p', { class: 'help' }, 'Hold one sticker at a time inside the white box. A new sticker adds a line; the same sticker again adds one more piece. Nothing goes to the sheet until you tap Save. The list stays on this phone until then.'),
+      h('div', { class: 'row gap' },
+        h('button', { class: 'btn primary grow ' + dirClass(st.action), disabled: !lines.length, onclick: saveAll }, icon('check'), saveLabel),
+        h('button', { class: 'btn', disabled: !lines.length, onclick: clearList }, 'Clear')));
+  }
+
+  async function saveAll() {
+    const known = list.lines.filter((l) => catalog.find(l.code));
+    const unknown = list.lines.filter((l) => !catalog.find(l.code));
+    if (!known.length) { toast('None of these codes is in the product list any more.', 'error'); return; }
+    const pieces = known.reduce((t, l) => t + l.qty, 0);
+    const a = ACTIONS[st.action];
+    if (known.length > 1) {
+      const where = st.action === 'TRANSFER' ? `${st.location} → ${st.toLocation}` : st.action === 'WRITE_OFF' ? 'from the Damaged count'
+        : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ', damaged, kept aside' : ', good, back on the shelf') : '');
+      const ok = await dialog('Save this list?', h('div', null,
+        h('p', null, h('b', null, `${pieces} pieces`), ` (${sizes(known.length)}) · `, h('b', null, a.label), ' · ', where),
+        st.action === 'PACK' ? h('p', { class: 'small muted' }, 'Order from ', st.source, st.orderRef ? ' · ' + st.orderRef : '') : null),
+      [{ label: 'Save', value: true, kind: 'primary' }, { label: 'Not yet', value: false }]);
+      if (!ok) return;
+    }
+    for (const line of known.slice().sort((x, y) => x.at - y.at)) send(catalog.find(line.code), line.qty, line.how);
+    list.lines = unknown;
+    list.last = '';
+    st.orderRef = '';
+    saveList();
+    toast(`Saved ${pieces} ${pieces === 1 ? 'piece' : 'pieces'} (${sizes(known.length)}). Sending to the sheet…`, 'ok');
+    if (unknown.length) toast(`${unknown.length} code(s) are not in the product list any more and stay on the list.`, 'error');
+    drawControls();
+    drawMiddle();
+    codeInput.focus({ preventScroll: true });
+  }
+
+  async function clearList() {
+    const ok = await dialog('Clear this list?', h('p', null, 'The pieces on the list will be forgotten. Nothing is changed in the sheet.'),
+      [{ label: 'Clear', value: true, kind: 'danger' }, { label: 'Keep', value: false }]);
+    if (!ok) return;
+    list.lines = [];
+    list.last = '';
+    saveList();
+    drawMiddle();
+  }
+
+  /** A hand correction: one piece on screen, and the number of pieces there now. */
   function currentPanel() {
     const c = st.current;
-    const a = ACTIONS[st.action];
-    const setQty = (n) => { c.qty = Math.max(1, Math.min(500, n)); c.how = 'manual'; drawMiddle(); };
-    let body;
-    if (st.action === 'ADJUST') {
-      const inp = h('input', { class: 'input big-num', type: 'number', min: 0, max: 5000, inputmode: 'numeric', value: c.counted,
-        oninput: (e) => { c.counted = e.target.value; } });
-      body = h('div', null, field('Pieces at ' + st.location + ' now', inp),
-        h('p', { class: 'help' }, 'Saved as a hand change ', proofMark('manual'), '. Use a stock count with the scanner when you can.'));
-      setTimeout(() => inp.focus(), 50);
-    } else {
-      body = h('div', { class: 'qty-row' },
-        h('span', null, 'Pieces'),
-        h('button', { class: 'btn icon-btn', 'aria-label': 'One less', onclick: () => setQty(c.qty - 1) }, icon('minus')),
-        h('span', { class: 'qty' }, c.qty),
-        h('button', { class: 'btn icon-btn', 'aria-label': 'One more', onclick: () => setQty(c.qty + 1) }, icon('plus')),
-        h('span', { class: 'small muted' }, proofMark(c.how, true)));
-    }
-    const sign = a.dir > 0 ? '+' : a.dir < 0 ? '−' : '';
-    const saveLabel = st.action === 'ADJUST' ? 'Save correction' : st.action === 'TRANSFER'
-      ? `Move ${c.qty} to ${st.toLocation}` : `Save · ${a.short} ${sign}${c.qty}`;
-    return h('div', { class: 'card current' }, productCard(c.s), body,
+    const inp = h('input', { class: 'input big-num', type: 'number', min: 0, max: 5000, inputmode: 'numeric', value: c.counted,
+      oninput: (e) => { c.counted = e.target.value; } });
+    setTimeout(() => inp.focus(), 50);
+    return h('div', { class: 'card current' }, productCard(c.s),
+      h('div', null, field('Pieces at ' + st.location + ' now', inp),
+        h('p', { class: 'help' }, 'Saved as a hand change ', proofMark('manual'), '. Use a stock count with the scanner when you can.')),
       h('div', { class: 'row gap' },
-        h('button', { class: 'btn primary grow ' + dirClass(st.action), onclick: saveCurrent }, icon('check'), saveLabel),
-        h('button', { class: 'btn', onclick: () => { st.current = null; drawMiddle(); } }, 'Cancel')),
-      st.action === 'ADJUST' ? null : h('p', { class: 'help' }, 'Scanning the same sticker again adds one more piece.'));
+        h('button', { class: 'btn primary grow ' + dirClass(st.action), onclick: saveCurrent }, icon('check'), 'Save correction'),
+        h('button', { class: 'btn', onclick: () => { st.current = null; drawMiddle(); } }, 'Cancel')));
   }
 
   function saveCurrent() {
     const c = st.current;
-    if (st.action === 'ADJUST') {
-      const n = Number(c.counted);
-      if (c.counted === '' || !(n >= 0)) { toast('Enter how many pieces are there now.', 'error'); return; }
-      send(c.s, 1, 'manual', Math.floor(n));
-    } else {
-      send(c.s, c.qty, c.how);
-    }
+    const n = Number(c.counted);
+    if (c.counted === '' || !(n >= 0)) { toast('Enter how many pieces are there now.', 'error'); return; }
+    send(c.s, 1, 'manual', Math.floor(n));
     st.last = null;
     st.current = null;
     drawMiddle();
@@ -370,7 +481,7 @@ export function renderScan(view, opts = {}) {
     const pieces = codes.reduce((t, c) => t + count.lines[c].n, 0);
     const seeStock = can('stock:view');
     const lk = locKey(count.location);
-    const list = codes.map((code) => {
+    const rows = codes.map((code) => {
       const s = catalog.find(code);
       const line = count.lines[code];
       const was = s && seeStock ? s[lk] : null;
@@ -396,7 +507,7 @@ export function renderScan(view, opts = {}) {
         h('span', { class: 'muted' }, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} · ${sizes(codes.length)}`)),
       h('p', { class: 'help' }, 'Scan every piece on the shelf, one by one. The sizes you scan become what you counted at ',
         count.location, '. When you save, you choose what happens to sizes you did not scan. Your count is kept on this phone until you save it.'),
-      codes.length ? h('div', { class: 'count-list' }, list) : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Nothing counted yet.')),
+      codes.length ? h('div', { class: 'count-list' }, rows) : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Nothing counted yet.')),
       h('div', { class: 'row gap' },
         h('button', { class: 'btn primary grow', disabled: !codes.length, onclick: finishCount }, icon('check'), 'Save count'),
         h('button', { class: 'btn', disabled: !codes.length, onclick: clearCount }, 'Clear')));
