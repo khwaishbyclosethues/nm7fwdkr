@@ -103,6 +103,7 @@ export function renderOrders(view, openId) {
       list.length ? h('div', { class: 'order-list' }, list.map(orderTile)) : h('div', { class: 'card empty' }, icon('box', 'big'), h('p', null, 'Nothing here.')));
     S.codeHandler = (code) => {
       code = String(code).trim().toUpperCase();
+      if (!IP_NUMBER.test(code)) code = catalog.codeOf(code);
       if (IP_NUMBER.test(code)) { beep(false); toast('Open the order first, then scan its India Post barcode.', 'error'); return; }
       const want = st.data.orders.filter((o) => o.state === 'To pack' && o.lines.some((l) => l.status === 'Open' && String(l.code).toUpperCase() === code && l.packed < l.qty));
       if (!want.length) { beep(false); toast('No order waiting to be packed has ' + code + '.', 'error'); return; }
@@ -235,6 +236,7 @@ export function renderOrders(view, openId) {
       if (IP_NUMBER.test(code)) { setTracking(code, how === 'scan' ? 'scan' : 'typed'); return; }
       const s = catalog.find(code);
       if (!s) { beep(false); toast('No size has the code ' + code + '.', 'error'); return; }
+      code = s.code; // a label barcode holds 0477-M for KH-0477-M
       await act('orderPack', { orderId: o.id, code, method: how, clientId: uuid() }, (n) => {
         const line = n.lines.find((l) => String(l.code).toUpperCase() === code);
         return line ? `${code} packed (${Math.min(line.packed, line.qty)} of ${line.qty})` : 'Packed.';

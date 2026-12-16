@@ -1,12 +1,12 @@
-// Stickers: make a list of sizes and how many stickers each, then print A4 sheets (65 per sheet).
+// Stickers: make a list of sizes and how many labels each, then print them on the TSC label printer (rows of 2).
 import { h, put, add, clear, icon, designNo, toast, dialog, debounce, shopifyImg } from '../ui.js';
 import { catalog, call } from '../api.js';
 import { S, can, recall, remember } from '../state.js';
 import { KeyTiming } from '../scanner.js';
-import { layout, sheets, print, sheetCount } from '../stickers.js';
+import { layout, layoutValue, sheets, print, sheetCount } from '../stickers.js';
 import { field } from './scan.js';
 
-function loadList() { return recall('labels', { list: [], start: 1 }); }
+function loadList() { return recall('labels', { list: [] }); }
 function saveList(st) { remember('labels', st); }
 
 /** Adds sizes to the sticker list: a number of copies each, or 'stock' for one per piece in hand. */
@@ -122,69 +122,65 @@ export function renderLabels(view) {
   function drawPrint() {
     const lay = L();
     const codes = codesInOrder();
-    st.start = Math.max(1, Math.min(lay.perSheet, st.start || 1));
-    const grid = h('div', { class: 'mini-sheet', style: `grid-template-columns: repeat(${lay.cols}, 1fr)` },
-      Array.from({ length: lay.perSheet }, (_, i) => h('button', {
-        class: 'mini-cell' + (i + 1 < st.start ? ' used' : '') + (i + 1 === st.start ? ' start' : ''),
-        title: 'Start at sticker ' + (i + 1), 'aria-label': 'Start at sticker ' + (i + 1),
-        onclick: () => { st.start = i + 1; saveList(st); drawPrint(); },
-      })));
     const n = codes.length;
-    put(printBox, 
+    const rows = sheetCount(n, lay);
+    const blank = rows * lay.cols - n;
+    put(printBox,
       h('h2', null, 'Print'),
-      h('p', null, h('b', null, n), ' stickers on ', h('b', null, sheetCount(n, st.start, lay)), ' A4 sheet(s), ', lay.perSheet, ' per sheet.'),
-      h('p', { class: 'help' }, 'Using a sheet that already has some stickers taken off? Tap the first free sticker below (grey ones are skipped).'),
-      grid,
+      h('p', null, h('b', null, n), n === 1 ? ' label' : ' labels', ' on ', h('b', null, rows), rows === 1 ? ' row' : ' rows', ' of the roll (',
+        lay.cols, ' across, ', lay.w, ' × ', lay.h, ' mm).'),
+      blank ? h('p', { class: 'help' }, blank === 1 ? 'The last row has a label left blank. Add one more sticker to use it.' : `The last row has ${blank} labels left blank.`) : null,
       h('div', { class: 'row gap wrap' },
-        h('button', { class: 'btn primary', disabled: !n, onclick: () => print(codes, st.start, lay) }, icon('print'), 'Print stickers'),
+        h('button', { class: 'btn primary', disabled: !n, onclick: () => print(codes, lay) }, icon('print'), 'Print labels'),
         h('button', { class: 'btn', disabled: !n, onclick: () => preview(codes, lay) }, 'Preview')),
       h('div', { class: 'tips' },
-        h('b', null, 'In the print window choose:'),
-        h('ul', null, h('li', null, 'Paper: A4'), h('li', null, 'Scale: 100% (Actual size), not "Fit to page"'),
-          h('li', null, 'Margins: None'), h('li', null, 'Headers and footers: off'))),
+        h('b', null, 'Print from the computer the TSC printer is plugged into. In the print window choose:'),
+        h('ul', null, h('li', null, 'Printer: TSC TTP-244 Pro'),
+          h('li', null, `Paper size: the STOCKSHELF label size (${lay.pageW} × ${lay.pageH} mm), under More settings`),
+          h('li', null, 'Scale: Default or 100, not "Fit to page"'),
+          h('li', null, 'Margins: None'), h('li', null, 'Headers and footers: off')),
+        h('p', { class: 'small muted' }, 'The setup guide shows how to make the label size in the printer settings once.')),
       can('settings') ? alignBox(lay) : null);
   }
 
   function preview(codes, lay) {
-    const pages = sheets(codes, st.start, lay, { outline: true });
-    const wrap = h('div', { class: 'preview-wrap' }, pages.slice(0, 2).map((p) => h('div', { class: 'preview-scale' }, p)),
-      pages.length > 2 ? h('p', { class: 'muted' }, `…and ${pages.length - 2} more sheet(s).`) : null);
-    dialog('Preview', wrap);
+    const pages = sheets(codes, lay, { outline: true });
+    const shown = pages.slice(0, 6);
+    const wrap = h('div', { class: 'preview-wrap roll' }, shown,
+      pages.length > shown.length ? h('p', { class: 'muted' }, `…and ${pages.length - shown.length} more row(s).`) : null);
+    dialog('Preview (real size)', wrap);
   }
 
   function alignBox(lay) {
-    const keys = [['Sticker top margin mm', 'Top margin'], ['Sticker left margin mm', 'Left margin'], ['Sticker column pitch mm', 'Across, sticker to sticker'],
-      ['Sticker row pitch mm', 'Down, sticker to sticker'], ['Sticker width mm', 'Sticker width'], ['Sticker height mm', 'Sticker height'],
-      ['Sticker columns', 'Stickers across'], ['Sticker rows', 'Stickers down']];
+    const keys = [['Label width mm', 'Label width'], ['Label height mm', 'Label height'], ['Labels across', 'Labels across'],
+      ['Label gap mm', 'Gap between labels'], ['Roll width mm', 'Backing paper width'],
+      ['Label move right mm', 'Move right (− for left)'], ['Label move down mm', 'Move down (− for up)']];
     const vals = {};
     const inputs = keys.map(([k, label]) => {
       const cur = S.me.settings[k] !== undefined && S.me.settings[k] !== '' ? S.me.settings[k] : layoutValue(lay, k);
       vals[k] = cur;
-      return field(label + (k.endsWith('mm') ? ' (mm)' : ''), h('input', { class: 'input', type: 'number', step: '0.1', value: cur, inputmode: 'decimal',
-        oninput: (e) => { vals[k] = e.target.value; } }));
+      return field(label + (k.endsWith('mm') ? ' (mm)' : ''), h('input', { class: 'input', type: 'number', step: k === 'Labels across' ? '1' : '0.25',
+        value: cur, inputmode: 'decimal', oninput: (e) => { vals[k] = e.target.value; } }));
     });
+    const sample = (catalog.sizes.find((x) => x.onWebsite) || catalog.sizes[0] || {}).code;
     return h('details', { class: 'align' },
-      h('summary', null, 'Sticker alignment (Admin)'),
-      h('p', { class: 'help' }, 'If the print sits off the stickers, print a test sheet on plain paper, hold it against a sticker sheet to the light, and adjust. Numbers are in millimetres.'),
+      h('summary', null, 'Label size and alignment (Admin)'),
+      h('p', { class: 'help' }, 'Print a test row first. Each label shows a box, its number and a sample barcode. If the box is cut off, or sits closer to one side, change "Move right" or "Move down" by the gap you see (in millimetres), print again, then save. Try scanning the sample barcode with a phone.'),
       h('div', { class: 'align-grid' }, inputs),
       h('div', { class: 'row gap wrap' },
-        h('button', { class: 'btn', onclick: () => print([], 1, layout({ ...S.me.settings, ...vals }), { test: true, outline: true }) }, 'Print test sheet'),
+        h('button', { class: 'btn', onclick: () => print([], layout({ ...S.me.settings, ...vals }), { test: true, sample }) }, 'Print test row'),
         h('button', { class: 'btn primary', onclick: async () => {
           try {
             S.me.settings = await call('settingsSave', { values: vals });
-            toast('Alignment saved for everyone.', 'ok');
+            toast('Label settings saved for everyone.', 'ok');
             drawPrint();
-          } catch (e) { toast(e.message, 'error'); }
-        } }, 'Save alignment')));
+          } catch (e) {
+            toast(/cannot be changed here/.test(e.message) ? 'The sheet needs the new STOCKSHELF code first (setup guide steps 1, 2, 4, 6 and 7).' : e.message, 'error');
+          }
+        } }, 'Save')));
   }
 
   drawList();
   return () => { S.codeHandler = null; };
 }
 
-function layoutValue(L, k) {
-  return {
-    'Sticker top margin mm': L.top, 'Sticker left margin mm': L.left, 'Sticker column pitch mm': L.colPitch, 'Sticker row pitch mm': L.rowPitch,
-    'Sticker width mm': L.w, 'Sticker height mm': L.h, 'Sticker columns': L.cols, 'Sticker rows': L.rows,
-  }[k];
-}

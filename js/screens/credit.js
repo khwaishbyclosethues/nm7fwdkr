@@ -445,7 +445,7 @@ export function renderCredit(view, arg) {
     }
     f.article.addEventListener('input', showArticle);
     // A barcode gun on this screen fills in the article.
-    S.codeHandler = (code) => { f.article.value = String(code).trim().toUpperCase(); showArticle(); };
+    S.codeHandler = (code) => { f.article.value = catalog.codeOf(code); showArticle(); };
 
     const err = h('p', { class: 'error', role: 'alert' });
     const save = h('button', { class: 'btn primary', type: 'submit' }, 'Make credit note');

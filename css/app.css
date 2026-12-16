@@ -277,10 +277,6 @@ img.img-failed { visibility: hidden; }
 @media (min-width: 900px) { .two-col { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; } }
 .pick-list { display: grid; gap: .3rem; }
 .pick { display: flex; gap: .6rem; align-items: center; padding: .35rem 0; border-bottom: 1px solid var(--line); }
-.mini-sheet { display: grid; gap: 3px; max-width: 220px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 6px; margin: .4rem 0 .8rem; aspect-ratio: 210 / 297; align-content: start; }
-.mini-cell { border: 1px solid #dcccc2; background: var(--pink-2); border-radius: 2px; aspect-ratio: 38.1 / 21.2; padding: 0; cursor: pointer; }
-.mini-cell.used { background: #ddd; border-color: #ccc; }
-.mini-cell.start { background: var(--red); border-color: var(--red); }
 .tips { background: #faf4f0; border-radius: 10px; padding: .7rem .9rem; font-size: .88rem; margin-top: .8rem; }
 .tips ul { margin: .3rem 0 0; padding-left: 1.1rem; }
 .align { margin-top: 1rem; }
@@ -311,21 +307,22 @@ details summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
 
 /* ---------------------------------------------------------------- sticker sheets (screen preview and print) */
 #print-area { display: none; }
-.sheet { position: relative; width: 210mm; height: 297mm; background: #fff; overflow: hidden; }
+.sheet { position: relative; background: #fff; overflow: hidden; } /* one row of the label roll; its size is set when printing */
 .sticker { position: absolute; overflow: hidden; background: #fff; }
 .sticker.outline { outline: 0.2mm dashed #c99; outline-offset: -0.1mm; }
-.sticker.test { display: flex; align-items: center; justify-content: center; font: 3mm var(--mono); color: #999; }
+.sticker .test-box { position: absolute; inset: 0.75mm; border: 0.25mm solid #000; border-radius: 1mm; }
+.sticker .test-no { position: absolute; left: 2mm; top: 1.7mm; font: 700 2.4mm/1 var(--mono); color: #000; }
 .sticker-text { position: absolute; left: 0; right: 0; text-align: center; font-family: var(--mono); color: #000; letter-spacing: .02em; white-space: nowrap; }
 .preview-wrap { display: grid; gap: 1rem; justify-items: center; }
-.preview-scale { width: calc(210mm * .42); height: calc(297mm * .42); overflow: hidden; border: 1px solid var(--line); box-shadow: var(--shadow); }
-.preview-scale .sheet { transform: scale(.42); transform-origin: 0 0; }
+.preview-wrap.roll { background: #e9e3da; padding: .6rem; border-radius: 8px; overflow-x: auto; justify-items: start; gap: .4rem; }
+.preview-wrap.roll .sheet { flex: none; box-shadow: 0 0 0 1px #d6cdc0; }
 
 @media print {
-  @page { size: A4 portrait; margin: 0; }
+  /* the page size (one row of the label roll) is set by stickers.js when printing */
   html, body { background: #fff !important; margin: 0; padding: 0; }
   body > *:not(#print-area) { display: none !important; }
   #print-area { display: block !important; }
-  .sheet { height: 296mm; page-break-after: always; break-after: page; }
+  .sheet { page-break-after: always; break-after: page; }
   .sheet:last-child { page-break-after: auto; break-after: auto; }
   .sticker.outline { outline-color: #bbb; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }

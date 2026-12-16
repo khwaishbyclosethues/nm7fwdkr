@@ -93,7 +93,7 @@ export function renderTailors(view) {
         field('Pieces', h('input', { class: 'input num-in', type: 'number', min: 1, max: 500, value: 1, oninput: (e) => { st.qty = Number(e.target.value) || 1; } })),
         h('div', { class: 'grow' }, field('Note (optional)', h('input', { class: 'input', placeholder: 'e.g. red lining', oninput: (e) => { st.note = e.target.value; } })))),
       btn);
-    S.codeHandler = (code) => { codeIn.value = code; st.code = code; show(); };
+    S.codeHandler = (code) => { code = catalog.codeOf(code); codeIn.value = code; st.code = code; show(); };
   }
 
   if (data) draw(); else put(listBox, h('h2', null, 'With the tailors'), h('p', { class: 'muted' }, 'Loading…'));

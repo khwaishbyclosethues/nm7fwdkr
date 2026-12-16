@@ -184,6 +184,17 @@ export async function me() {
 
 /* ------------------------------------------------------------------ the product list */
 
+/** "KH-" for KH-0477-M: the part of a code before the design number. */
+export function codePrefix(code) {
+  const m = String(code).match(/^([A-Z]+-)\d/);
+  return m ? m[1] : '';
+}
+
+/** What a label barcode holds: the code without its "KH-" (0477-M), so the bars can be wide enough to read easily. */
+export function barcodeText(code) {
+  return String(code).slice(codePrefix(code).length);
+}
+
 export const catalog = {
   data: null,
   byCode: new Map(),
@@ -230,8 +241,16 @@ export const catalog = {
     this.listeners.forEach((f) => f());
   },
 
+  /** The size with this code. Label barcodes leave out the "KH-" at the front: 0477-M finds KH-0477-M. */
   find(code) {
-    return this.byCode.get(String(code || '').trim().toUpperCase()) || null;
+    const c = String(code || '').trim().toUpperCase();
+    return this.byCode.get(c) || (/^\d{4,}[A-Z]?-/.test(c) && this.sizes.length ? this.byCode.get(codePrefix(this.sizes[0].code) + c) : null) || null;
+  },
+
+  /** The full code (KH-0477-M) for a scanned or typed code, or the text as typed when no size has it. */
+  codeOf(code) {
+    const s = this.find(code);
+    return s ? s.code : String(code || '').trim().toUpperCase();
   },
 
   /** Puts the numbers a stock change sent back onto the saved list. */
