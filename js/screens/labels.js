@@ -135,7 +135,7 @@ export function renderLabels(view) {
         h('button', { class: 'btn', disabled: !n, onclick: () => preview(codes, lay) }, 'Preview')),
       h('div', { class: 'tips' },
         h('b', null, 'Print from the computer the TSC printer is plugged into. In the print window choose:'),
-        h('ul', null, h('li', null, 'Printer: TSC TTP-244 Pro'),
+        h('ul', null, h('li', null, 'Printer: TSC TE244'),
           h('li', null, `Paper size: the STOCKSHELF label size (${lay.pageW} × ${lay.pageH} mm), under More settings`),
           h('li', null, 'Scale: Default or 100, not "Fit to page"'),
           h('li', null, 'Margins: None'), h('li', null, 'Headers and footers: off')),

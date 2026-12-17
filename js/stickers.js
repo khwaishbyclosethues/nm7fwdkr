@@ -1,4 +1,4 @@
-// Labels for the TSC TTP-244 Pro: a roll of 40 x 25 mm labels, 2 across, unless SS_Settings says otherwise.
+// Labels for the TSC TE244: a roll of 40 x 25 mm labels, 2 across, unless SS_Settings says otherwise.
 // Each printed page is one row of labels; the printer finds the start of the next row by itself.
 // Each label carries only the barcode and the code under it. The barcode leaves out the "KH-" so its bars
 // can be 0.25 mm wide: exactly 2 dots of the printer's 8 dots per mm (203 dpi), which reads well with a phone.
