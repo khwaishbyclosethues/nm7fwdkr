@@ -7,6 +7,7 @@ import { renderScan, stopCamera } from './screens/scan.js';
 import { renderFind } from './screens/find.js';
 import { renderOrders } from './screens/orders.js';
 import { renderCredit } from './screens/credit.js';
+import { renderBills, dropBills } from './screens/bills.js';
 import { renderSell } from './screens/sell.js';
 import { renderTailors } from './screens/tailors.js';
 import { renderLabels } from './screens/labels.js';
@@ -93,6 +94,7 @@ function tabsFor() {
   if (S.me.role === 'Tailor') t.push(['tailors', 'To make', 'needle']);
   if (S.me.actions.length) t.push(['scan', 'Scan', 'camera']);
   if (can('orders') || can('credit')) t.push(['orders', 'Orders', 'box']); // credit notes sit under Orders
+  if (can('bills')) t.push(['bills', 'Bills', 'bill']); // shipping bills to print
   if (can('catalog')) t.push(['find', 'Find', 'search']);
   if (can('tailor:view') && S.me.role !== 'Tailor') t.push(['tailors', 'Tailors', 'needle']);
   if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
@@ -122,7 +124,9 @@ function drawHeader() {
         h('span', { class: 'user-name' }, S.me.name), h('span', { class: 'role-pill' }, S.me.role))));
   const bar = document.getElementById('tabbar');
   const cur = tabOf((location.hash.slice(1) || '').split('/')[0]);
-  put(bar, tabsFor().map(([k, label, ic]) => h('a', { href: '#' + (k === 'orders' && !can('orders') ? 'credit' : k), class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
+  const tabs = tabsFor();
+  bar.classList.toggle('many', tabs.length > 7);
+  put(bar, tabs.map(([k, label, ic]) => h('a', { href: '#' + (k === 'orders' && !can('orders') ? 'credit' : k), class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
     icon(ic), h('span', null, label))));
 }
 
@@ -144,6 +148,7 @@ async function userMenu() {
       [{ label: 'Wait', value: false, kind: 'primary' }, { label: 'Sign out anyway', value: true, kind: 'danger' }]);
       if (!sure) return u;
     }
+    dropBills();
     signOut();
     showSignIn();
   }
@@ -178,6 +183,7 @@ function route() {
   else if (screen === 'find') cleanup = renderFind(view, arg);
   else if (screen === 'orders') cleanup = renderOrders(view, arg);
   else if (screen === 'credit') cleanup = renderCredit(view, arg);
+  else if (screen === 'bills') cleanup = renderBills(view);
   else if (screen === 'sell') cleanup = renderSell(view);
   else if (screen === 'tailors') cleanup = renderTailors(view);
   else if (screen === 'stickers') cleanup = renderLabels(view);

@@ -4,6 +4,7 @@ import { h, put, icon, toast, dialog, designNo } from '../ui.js';
 import { catalog, call } from '../api.js';
 import { S, can } from '../state.js';
 import { field, seg } from './scan.js';
+import { billSetupChanged } from './bills.js';
 
 const ROLES = {
   Admin: 'Everything, and the only role that adds people, changes roles, settings and the website keys.',
@@ -26,7 +27,7 @@ export function renderAdmin(view) {
   };
   // Editors see everything here except people, settings and the Shopify keys.
   const left = [box(can('renames:view'), drawRenames), box(can('website:retry') || can('settings'), drawWebsite),
-    box(can('website:check'), drawCheck), box(can('settings'), drawOrders)];
+    box(can('website:check'), drawCheck), box(can('settings'), drawOrders), box(can('settings'), drawBillSettings)];
   const right = [box(can('users'), drawPeople), box(can('codes') || can('settings'), drawMore), box(can('users') || can('adminlog'), drawSafety)];
   put(view, h('div', { class: 'two-col' }, h('div', null, left), h('div', null, right)));
   return null;
@@ -221,6 +222,63 @@ function drawOrders(box) {
     h('p', { class: 'help' }, 'Reports list sizes that sell and have this many pieces or fewer left as "running low".'),
     field('Low stock at', low),
     save);
+}
+
+/* ------------------------------------------------------------------ shipping bills */
+
+async function drawBillSettings(box) {
+  put(box, h('h2', null, 'Shipping bills'), h('p', { class: 'muted' }, 'Loading…'));
+  let setup;
+  try { setup = await call('billSetup'); } catch (e) { put(box, h('h2', null, 'Shipping bills'), h('p', { class: 'error' }, e.message)); return; }
+  const ref = h('input', { class: 'input mono', value: setup.ref, maxlength: 40, 'aria-label': 'REF number' });
+  const name = h('input', { class: 'input', value: setup.sender.name, maxlength: 80, 'aria-label': 'Sender name' });
+  const addr = h('textarea', { class: 'input', rows: 3, value: setup.sender.address, maxlength: 300, 'aria-label': 'Sender address' });
+  const phone = h('input', { class: 'input', type: 'tel', value: setup.sender.phone, maxlength: 40, 'aria-label': 'Sender phone' });
+  const save = h('button', { class: 'btn primary', onclick: async () => {
+    save.disabled = true;
+    try {
+      S.me.settings = await call('settingsSave', { values: { 'Bill REF number': ref.value, 'Bill sender name': name.value,
+        'Bill sender address': addr.value, 'Bill sender phone': phone.value } });
+      billSetupChanged();
+      toast('Saved. New bills use it.', 'ok');
+      drawBillSettings(box);
+    } catch (e) { toast(e.message, 'error'); save.disabled = false; }
+  } }, 'Save');
+  const pins = h('textarea', { class: 'input mono', rows: 4, placeholder: '400001, 400002, 110001 …', 'aria-label': '24 SP pincodes', spellcheck: 'false' });
+  const send = async (mode) => {
+    if (mode === 'replace') {
+      const ok = await dialog('Replace the whole list?', h('p', null, 'The ' + setup.sp24.length + ' pincodes on the list now are taken off, and only the pincodes you pasted stay.'),
+        [{ label: 'Replace', value: true, kind: 'danger' }, { label: 'Go back', value: false }]);
+      if (!ok) return;
+    }
+    try {
+      const r = await call('sp24Save', { text: pins.value, mode });
+      billSetupChanged();
+      toast(r.pasted + ' pincodes in what you pasted. The list now has ' + r.count + '.', 'ok');
+      drawBillSettings(box);
+    } catch (e) { toast(e.message, 'error'); }
+  };
+  put(box,
+    h('h2', null, 'Shipping bills'),
+    h('p', { class: 'help' }, 'What every bill in the Bills tab prints at the top and in "From / Sender".'),
+    field('REF number (the same on every bill)', ref),
+    field('Sender name', name),
+    field('Sender address', addr),
+    field('Sender phone', phone),
+    save,
+    h('hr'),
+    h('h3', null, '24 SP pincodes'),
+    h('p', { class: 'help' }, 'A bill to one of these pincodes gets the "24 SP" badge (Speed Post, delivered in 24 hours). ',
+      h('b', null, setup.sp24.length ? setup.sp24.length + ' pincodes on the list.' : 'The list is empty.'),
+      ' Paste pincodes in any form (commas, spaces, one per line, or copied from a sheet): only 6-digit numbers count. ',
+      'They are kept in the SS_SP24 tab of the master sheet.'),
+    pins,
+    h('div', { class: 'row gap wrap' },
+      h('button', { class: 'btn primary', onclick: () => send('add') }, icon('plus'), 'Add these'),
+      h('button', { class: 'btn', onclick: () => send('remove') }, icon('minus'), 'Take these off'),
+      h('button', { class: 'btn ghost', onclick: () => send('replace') }, 'Replace the whole list')),
+    setup.sp24.length ? h('details', { class: 'small' }, h('summary', null, 'See the list'),
+      h('p', { class: 'mono sb-pins' }, setup.sp24.join(', '))) : null);
 }
 
 /* ------------------------------------------------------------------ safety and the admin log */
