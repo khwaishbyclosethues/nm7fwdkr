@@ -191,17 +191,18 @@ export function renderBills(view) {
 
   function pasteForm() {
     const ta = h('textarea', { class: 'input sb-paste', rows: 10, value: B.paste, spellcheck: 'false', 'aria-label': 'Customer details',
-      placeholder: 'Riya Sharma\nFlat 12, Rose Apartments, MG Road\nPune 411001\n9800000000\ncod 2599\n\nNext customer…',
+      placeholder: 'Riya Sharma\nFlat 12, Rose Apartments\nNear City Mall\nPune - Maharashtra\n411001\nPh - 9800000000\ncod 2599\nbarcode EZ123456789IN\n\nNext customer…',
       oninput: (e) => { B.paste = e.target.value; } });
     return h('div', { class: 'sb-form' },
       h('p', { class: 'help' }, 'Paste one customer after another, with an empty line between them: the name first, then the address with the pincode, ' +
-        'then the phone number. Add a line "cod 2599" for cash on delivery or "prepaid", and the India Post number (EZ…IN) if you have it. ' +
+        'then the phone number. STOCKSHELF finds the name, address, pincode, phone, COD amount and India Post number by itself. ' +
+        'Add a line "cod 2599" for cash on delivery; with no cod line the bill is Prepaid. Add "barcode EZ123456789IN" if you have the India Post number. ' +
         'You can paste as many customers as you like at once.'),
       ta,
       h('button', { class: 'btn primary', onclick: () => {
         const found = parseBills(ta.value);
         if (!found.length) { toast('Nothing to make a bill from. Paste the name, address and phone.', 'error'); return; }
-        found.forEach((x) => addBill(newBill(Object.assign(x, { from: 'Pasted' }))));
+        found.forEach((x) => addBill(newBill(Object.assign(x, { from: 'Pasted' + (x.order ? ' ' + x.order : '') }))));
         B.paste = '';
         drawAdd();
         drawBatch();
