@@ -8,7 +8,6 @@ export const S = {
 // Stock actions as staff see them. dir: +1 adds pieces, -1 takes them away, 0 neither.
 export const ACTIONS = {
   RECEIVE: { label: 'Received', short: 'Received', dir: 1, help: 'New pieces arrived (from a supplier or another place).' },
-  TAILOR_IN: { label: 'From tailor', short: 'From tailor', dir: 1, help: 'A finished piece came back from the tailor. It is ticked off the tailor\'s list.' },
   RETURN: { label: 'Return / exchange back', short: 'Return', dir: 1, help: 'A customer sent a piece back. Choose whether it is good or damaged.' },
   REPAIRED: { label: 'Repaired', short: 'Repaired', dir: 1, help: 'A damaged piece is fixed and goes back on the shelf (and the website).' },
   SALE: { label: 'Shop sale', short: 'Shop sale', dir: -1, help: 'Sold in the shop (the bill is made in your billing app).' },

@@ -30,7 +30,6 @@ export function renderScan(view, opts = {}) {
     source: ORDER_SOURCES.some((o) => o.value === saved.source) && saved.source !== 'website' ? saved.source : ORDER_SOURCES[0].value,
     orderRef: list.lines.length ? list.orderRef || '' : '',
     returnDamaged: list.lines.length ? !!list.returnDamaged : false, // a return that came back damaged goes to the Damaged count
-    tailor: saved.tailor || '',
     // The action picker folds into one line once chosen, so the camera sits near the top on phones.
     open: !allowed.includes(saved.action) && allowed.length > 1,
     current: null, // the piece on screen waiting for Save (hand correction)
@@ -42,7 +41,6 @@ export function renderScan(view, opts = {}) {
     if (S.me.locations.includes(list.location)) st.location = list.location;
     if (S.me.locations.includes(list.toLocation)) st.toLocation = list.toLocation;
     if (ORDER_SOURCES.some((o) => o.value === list.source)) st.source = list.source;
-    st.tailor = list.tailor || '';
     st.open = false;
   } else if (list.lines.length && ['COUNT', 'ADJUST'].includes(st.action)) {
     st.action = allowed.find((a) => !['COUNT', 'ADJUST'].includes(a)) || st.action;
@@ -51,11 +49,11 @@ export function renderScan(view, opts = {}) {
   const count = recall('count', { location: st.location, lines: {} });
 
   function keep() {
-    remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source, tailor: st.tailor });
+    remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source });
     if (list.lines.length) saveList();
   }
   function saveList() {
-    Object.assign(list, { action: st.action, location: st.location, toLocation: st.toLocation, source: st.source, tailor: st.tailor,
+    Object.assign(list, { action: st.action, location: st.location, toLocation: st.toLocation, source: st.source,
       orderRef: st.orderRef, returnDamaged: st.returnDamaged });
     remember(listKey, list);
   }
@@ -79,8 +77,7 @@ export function renderScan(view, opts = {}) {
     if (!st.open) {
       const where = st.action === 'TRANSFER' ? st.location + ' → ' + st.toLocation : st.action === 'COUNT' ? count.location
         : st.action === 'WRITE_OFF' ? 'From the Damaged count'
-          : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ' · damaged, kept aside' : ' · good, back on the shelf') : '')
-            + (st.action === 'TAILOR_IN' && st.tailor ? ' · from ' + st.tailor : '');
+          : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ' · damaged, kept aside' : ' · good, back on the shelf') : '');
       const how = ['COUNT', 'ADJUST'].includes(st.action) ? '' : st.mode === 'fast' ? ' · saves on scan' : ' · list, then Save';
       put(controls,
         h('div', { class: 'row between' },
@@ -103,7 +100,6 @@ export function renderScan(view, opts = {}) {
       st.action === 'WRITE_OFF' ? null : placePicker(),
       st.action === 'PACK' ? packPicker() : null,
       st.action === 'RETURN' ? returnPicker() : null,
-      st.action === 'TAILOR_IN' ? tailorPicker() : null,
       ['COUNT', 'ADJUST'].includes(st.action) ? null : modePicker(),
       h('button', { class: 'btn primary done-btn', onclick: () => { st.open = false; drawControls(); } }, icon('check'), 'Done'));
   }
@@ -147,22 +143,6 @@ export function renderScan(view, opts = {}) {
     return field(usesList() ? 'The pieces are' : 'The piece is', seg(['good', 'damaged'], st.returnDamaged ? 'damaged' : 'good', (v) => {
       st.returnDamaged = v === 'damaged'; if (list.lines.length) saveList(); drawControls(); drawMiddle();
     }, ['Good: back on the shelf', 'Damaged: keep aside']));
-  }
-
-  let tailorNames = recall('tailorNames', []);
-  function tailorPicker() {
-    const names = h('datalist', { id: 'tailor-names' }, tailorNames.map((n) => h('option', { value: n })));
-    return h('div', null, field('Tailor (optional)', h('input', {
-      class: 'input', list: 'tailor-names', value: st.tailor, placeholder: 'Name', autocomplete: 'off',
-      oninput: (e) => { st.tailor = e.target.value.trim(); keep(); },
-    })), names, h('p', { class: 'help' }, usesList() ? 'The pieces are ticked off this tailor\'s list (see Tailors).' : 'The piece is ticked off this tailor\'s list (see Tailors).'));
-  }
-  if (allowed.includes('TAILOR_IN') && can('tailor:view')) {
-    call('tailorList', {}).then((r) => {
-      tailorNames = r.tailors;
-      remember('tailorNames', tailorNames);
-      if (st.open && st.action === 'TAILOR_IN') drawControls();
-    }).catch(() => {});
   }
 
   function modePicker() {
@@ -448,7 +428,6 @@ export function renderScan(view, opts = {}) {
     if (st.action === 'TRANSFER') p.toLocation = st.toLocation;
     if (st.action === 'PACK') { p.orderSource = st.source; if (st.orderRef) p.orderRef = st.orderRef; }
     if (st.action === 'RETURN' && st.returnDamaged) p.damaged = true;
-    if (st.action === 'TAILOR_IN' && st.tailor) p.tailor = st.tailor;
     if (counted !== undefined) p.counted = counted;
     const a = ACTIONS[st.action];
     const text = st.action === 'ADJUST' ? `Correction: ${counted} at ${st.location}`
@@ -627,7 +606,6 @@ export function renderScan(view, opts = {}) {
         found ? h('div', { class: 'small warnc' }, 'The sheet had fewer, so a found piece was added first.') : null,
         r && r.forOrders ? h('div', { class: 'small ok' }, r.forOrders.map((o) => `${o.n} went to online order ${o.order} (it was waiting)`).join(' · '), '. Pack it in Orders.') : null,
         r && r.keptForOrders ? h('div', { class: 'small muted' }, `${r.keptForOrders} on the shelf is kept for online orders not packed yet, so it is not in the count.`) : null,
-        r && r.tailor ? h('div', { class: 'small ok' }, `Ticked off ${r.tailor.tailor}'s list`, r.tailor.left ? ` · ${r.tailor.left} still to come` : ' · all back') : null,
         webErr ? h('div', { class: 'small error' }, icon('warn'), ' Website not updated: ', webErr.website.replace(/^error: /, ''), '. An Admin or Editor can retry it in Admin.') : null,
         r && r.renameRequested ? h('div', { class: 'small ok' }, 'Asked the Admin to rename this design to Ready to ship.') : null,
         it.status === 'waiting' && it.error ? h('div', { class: 'small warnc' }, 'STOCKSHELF was busy. Trying again by itself…') : null,

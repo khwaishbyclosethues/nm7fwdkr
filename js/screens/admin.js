@@ -8,8 +8,7 @@ import { billSetupChanged } from './bills.js';
 
 const ROLES = {
   Admin: 'Everything, and the only role that adds people, changes roles, settings and the website keys.',
-  Editor: 'Everything else: all scanning and changes, undo of any change, orders, credit notes (cancel too), rename approvals, website check, tailors, stickers, reports.',
-  Tailor: 'Sees what to make and their list; scans finished pieces in.',
+  Editor: 'Everything else: all scanning and changes, undo of any change, orders, credit notes (cancel too), rename approvals, website check, stickers, reports.',
   Scanner: 'Scans pieces in and out, packs website orders and counts stock. Sees name, size, colour, photo and price, not stock numbers.',
 };
 

@@ -209,7 +209,7 @@ button { font: inherit; }
 .count-line { display: flex; align-items: center; gap: .5rem; padding: .4rem 0; border-bottom: 1px solid var(--line); }
 .count-line > .grow { min-width: 0; } /* long names shorten with … so the buttons stay on screen */
 .count-line > .btn, .count-line > .qty { flex: none; }
-.count-line img, .thumb-empty, .pick img, .make-item img { width: 44px; height: 58px; object-fit: cover; border-radius: 6px; background: var(--pink-2); flex: none; }
+.count-line img, .thumb-empty, .pick img { width: 44px; height: 58px; object-fit: cover; border-radius: 6px; background: var(--pink-2); flex: none; }
 /* Scan list: the line scanned last sits on top, lit up, so it is clear which piece the scan went to. */
 .count-line.fresh { background: var(--pink-2); border-radius: 8px; padding-left: .35rem; padding-right: .2rem; animation: just-in .7s ease-out; }
 .count-line .btn.icon-btn.ghost { color: var(--muted); }
@@ -235,7 +235,6 @@ button { font: inherit; }
 .design-img img { width: 100%; height: 100%; object-fit: cover; }
 .design-info { display: grid; gap: .5rem; align-content: start; }
 .colour-block { margin-bottom: 1rem; }
-.make-item { display: flex; gap: .7rem; align-items: flex-start; }
 
 /* ---------------------------------------------------------------- tables */
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
@@ -347,16 +346,12 @@ details summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
 .track { border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .4rem; display: grid; gap: .4rem; }
 .order-line { display: flex; gap: .7rem; align-items: flex-start; padding: .6rem 0; border-bottom: 1px solid var(--line); }
 .order-line:last-child { border-bottom: 0; }
-.order-line img, .order-line .thumb-empty, .tailor-item img, .top-item img { width: 52px; height: 68px; object-fit: cover; border-radius: 8px; flex: none; }
+.order-line img, .order-line .thumb-empty, .top-item img { width: 52px; height: 68px; object-fit: cover; border-radius: 8px; flex: none; }
 .order-line.done { opacity: .75; }
 .place-row { margin-top: .3rem; }
 .place-row .seg button { min-height: 34px; padding: .25rem .6rem; font-size: .85rem; }
 .col { display: flex; flex-direction: column; }
 .col.gap { gap: .3rem; }
-
-/* ---------------------------------------------------------------- tailors */
-.tailor-block { border-top: 1px solid var(--line); padding-top: .6rem; margin-top: .6rem; }
-.tailor-item { display: flex; gap: .7rem; align-items: flex-start; padding: .45rem 0; }
 
 /* ---------------------------------------------------------------- sales report */
 .top-list { list-style: none; padding: 0; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: .1rem; }

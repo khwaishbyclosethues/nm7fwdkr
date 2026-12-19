@@ -103,16 +103,12 @@ function todayReport(view) {
           ], 'None given or used.')),
         h('div', null,
           card('Stock', [
-            line('Received', d.stock.received), line('From tailors', d.stock.fromTailor), line('Returns, good', d.stock.returns),
+            line('Received', d.stock.received), line('Returns, good', d.stock.returns),
             line('Returns, damaged', d.stock.returnsDamaged, null, true), line('Marked damaged', d.stock.damaged, null, true),
             line('Damaged written off', d.stock.writtenOff), line('Moves between places', d.stock.moved),
             line('Hand corrections', d.stock.corrections, '#reports/changes'), line('Stock counts saved', d.stock.counts),
             line('Website updates that failed', d.websiteErrors, can('website:retry') ? '#admin' : null, true),
           ], 'No stock changes on this day.'),
-          card('Tailors', [
-            line('Pieces still with tailors', d.tailor.pending, can('tailor:view') ? '#tailors' : null),
-            line('Came back on this day', d.tailor.back),
-          ], 'Nothing with the tailors.'),
           d.people.length ? card('Who did what', d.people.map((p) => line(String(p.user).split('@')[0], p.changes + (p.changes === 1 ? ' change' : ' changes')))) : null)));
   }
 

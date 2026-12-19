@@ -9,7 +9,6 @@ import { renderOrders } from './screens/orders.js';
 import { renderCredit } from './screens/credit.js';
 import { renderBills, dropBills } from './screens/bills.js';
 import { renderSell } from './screens/sell.js';
-import { renderTailors } from './screens/tailors.js';
 import { renderLabels } from './screens/labels.js';
 import { renderReports } from './screens/reports.js';
 import { renderAdmin, canAdminTab } from './screens/admin.js';
@@ -91,12 +90,10 @@ async function start() {
 
 function tabsFor() {
   const t = [];
-  if (S.me.role === 'Tailor') t.push(['tailors', 'To make', 'needle']);
   if (S.me.actions.length) t.push(['scan', 'Scan', 'camera']);
   if (can('orders') || can('credit')) t.push(['orders', 'Orders', 'box']); // credit notes sit under Orders
   if (can('bills')) t.push(['bills', 'Bills', 'bill']); // shipping bills to print
   if (can('catalog')) t.push(['find', 'Find', 'search']);
-  if (can('tailor:view') && S.me.role !== 'Tailor') t.push(['tailors', 'Tailors', 'needle']);
   if (can('labels')) t.push(['stickers', 'Stickers', 'print']);
   if (can('reports')) t.push(['reports', 'Reports', 'chart']);
   if (canAdminTab()) t.push(['admin', 'Admin', 'gear']);
@@ -185,7 +182,6 @@ function route() {
   else if (screen === 'credit') cleanup = renderCredit(view, arg);
   else if (screen === 'bills') cleanup = renderBills(view);
   else if (screen === 'sell') cleanup = renderSell(view);
-  else if (screen === 'tailors') cleanup = renderTailors(view);
   else if (screen === 'stickers') cleanup = renderLabels(view);
   else if (screen === 'reports') cleanup = renderReports(view, arg);
   else if (screen === 'admin') cleanup = renderAdmin(view);

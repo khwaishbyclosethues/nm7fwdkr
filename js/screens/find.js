@@ -129,7 +129,7 @@ function renderDesign(view, productId) {
 }
 
 // What can be changed by hand from Find, without scanning (a stock count is done by scanning, in Scan).
-const HAND = ['RECEIVE', 'TAILOR_IN', 'RETURN', 'REPAIRED', 'SALE', 'PACK', 'EXCHANGE_OUT', 'DAMAGE', 'TRANSFER', 'ADJUST', 'WRITE_OFF'];
+const HAND = ['RECEIVE', 'RETURN', 'REPAIRED', 'SALE', 'PACK', 'EXCHANGE_OUT', 'DAMAGE', 'TRANSFER', 'ADJUST', 'WRITE_OFF'];
 
 /** Add or take off pieces of one size, or move them between CP Tank and Kolkata, without a code. Marked as a hand change. */
 async function changeBySize(s, redraw) {
@@ -205,32 +205,4 @@ async function setType(d, type, view) {
   } catch (e) {
     toast(e.message, 'error');
   }
-}
-
-/** Tailor's list: pre-order sizes with no piece in hand. */
-export function renderMake(view) {
-  const st = { q: '' };
-  const input = h('input', { class: 'input search', type: 'search', placeholder: 'Design no. or name', 'aria-label': 'Search',
-    oninput: debounce((e) => { st.q = e.target.value; draw(); }, 150) });
-  const list = h('div', { class: 'make-list' });
-  put(view, 
-    h('section', { class: 'card' },
-      h('h2', null, 'Pre-order sizes with no piece in hand'),
-      h('p', { class: 'help' }, 'When a piece is finished, open Scan, choose "From tailor" and scan its sticker.'),
-      input),
-    list);
-  function draw() {
-    const designs = catalog.search(st.q, 5000).filter((d) => d.type === 'Pre-order')
-      .map((d) => ({ d, need: d.sizes.filter((s) => s.onWebsite !== 0 && !(s.total > 0)) }))
-      .filter((x) => x.need.length)
-      .sort((a, b) => b.d.no - a.d.no);
-    put(list, designs.length ? designs.slice(0, 150).map(({ d, need }) => h('div', { class: 'card make-item' },
-      d.image ? h('img', { src: shopifyImg(d.image, 160), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-empty' }),
-      h('div', { class: 'grow' },
-        h('div', null, h('span', { class: 'dno' }, designNo(d.no)), ' ', d.title),
-        h('div', { class: 'row gap wrap' }, need.map((s) => h('span', { class: 'size-pill', title: s.code }, [s.colour, s.size].filter(Boolean).join(' ')))))))
-      : h('p', { class: 'muted' }, 'Nothing here.'));
-  }
-  draw();
-  return null;
 }
