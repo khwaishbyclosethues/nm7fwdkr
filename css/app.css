@@ -315,6 +315,17 @@ details summary { cursor: pointer; font-weight: 600; margin: .4rem 0; }
 .preview-wrap { display: grid; gap: 1rem; justify-items: center; }
 .preview-wrap.roll { background: #e9e3da; padding: .6rem; border-radius: 8px; overflow-x: auto; justify-items: start; gap: .4rem; }
 .preview-wrap.roll .sheet { flex: none; box-shadow: 0 0 0 1px #d6cdc0; }
+.preview-wrap.a4 { background: #e9e3da; padding: .6rem; border-radius: 8px; overflow: auto; justify-items: center; gap: .6rem; }
+.preview-wrap.a4 .sheet { zoom: .5; flex: none; box-shadow: 0 0 0 2px #d6cdc0; }
+.align.a4 .align-grid .field-label { min-height: 2.4em; }
+.a4-choice { margin: .6rem 0; }
+.start-pick { padding: .2rem .2rem 0; }
+.start-pick .num-in { width: 6rem; }
+.sheet-pick { display: grid; gap: 3px; max-width: 260px; background: #f6ece6; padding: 4px; border-radius: 8px; }
+.sheet-pick button { border: 1px solid var(--line); background: #fff; border-radius: 4px; min-height: 28px; font: 600 .72rem/1 var(--mono); color: var(--ink-2); cursor: pointer; padding: 0; }
+.sheet-pick button.gone { background: #e4dbd2; color: #a3968a; border-style: dashed; }
+.sheet-pick button.on { background: var(--ink); color: #fff; border-color: var(--ink); }
+.sheet-pick button:focus-visible { outline: 3px solid #f4a7b9; outline-offset: 1px; }
 
 @media print {
   /* the page size (one row of the label roll) is set by stickers.js when printing */

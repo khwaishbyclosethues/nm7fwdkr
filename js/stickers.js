@@ -1,7 +1,10 @@
-// Labels for the TSC TE244: a roll of 40 x 25 mm labels, 2 across, unless SS_Settings says otherwise.
-// Each printed page is one row of labels; the printer finds the start of the next row by itself.
-// Each label carries only the barcode and the code under it. The barcode leaves out the "KH-" so its bars
-// can be 0.25 mm wide: exactly 2 dots of the printer's 8 dots per mm (203 dpi), which reads well with a phone.
+// Labels, printed one of two ways:
+// - the TSC TE244 roll: 40 x 25 mm labels, 2 across, unless SS_Settings says otherwise. Each printed page is one
+//   row of labels; the printer finds the start of the next row by itself. Bars are 0.25 mm wide: exactly 2 dots
+//   of the printer's 8 dots per mm (203 dpi), which reads well with a phone.
+// - an A4 sticker sheet on a normal printer: 48 labels of 45.7 x 21.2 mm (4 across, 12 down) unless SS_Settings
+//   says otherwise. Bars are 0.3 mm wide where they fit, so ink that spreads a little still scans.
+// Each label carries only the barcode and the code under it. The barcode leaves out the "KH-".
 import { svg, moduleCount } from './code128.js';
 import { h, clear } from './ui.js';
 import { barcodeText } from './api.js';
@@ -15,13 +18,28 @@ const DEFAULTS = {
 };
 export const LABEL_KEYS = Object.keys(DEFAULTS);
 
-export function layout(settings) {
-  const s = { ...DEFAULTS };
-  for (const k of LABEL_KEYS) {
+// An A4 sheet of 48 stickers, 45.7 x 21.2 mm. The pack of another sheet gives its own numbers.
+const A4_DEFAULTS = {
+  'A4 labels across': 4, 'A4 labels down': 12, 'A4 label width mm': 45.7, 'A4 label height mm': 21.2,
+  'A4 gap across mm': 2.6, 'A4 gap down mm': 0, 'A4 top margin mm': 21.5, 'A4 left margin mm': 9.75,
+};
+export const A4_KEYS = Object.keys(A4_DEFAULTS);
+export const A4_W = 210;
+export const A4_H = 297;
+
+function withDefaults(defaults, settings) {
+  const s = { ...defaults };
+  for (const k of Object.keys(defaults)) {
     const v = Number(settings && settings[k]);
     if (settings && settings[k] !== '' && settings[k] !== undefined && settings[k] !== null && !Number.isNaN(v)) s[k] = v;
   }
+  return s;
+}
+
+export function layout(settings) {
+  const s = withDefaults(DEFAULTS, settings);
   const L = {
+    kind: 'roll',
     w: s['Label width mm'], h: s['Label height mm'], cols: Math.max(1, Math.round(s['Labels across'])), gap: s['Label gap mm'],
     pageW: s['Roll width mm'], dx: s['Label move right mm'], dy: s['Label move down mm'],
   };
@@ -29,8 +47,44 @@ export function layout(settings) {
   L.colPitch = L.w + L.gap;
   // The labels sit in the middle of the roll; "move right" nudges them.
   L.left = (L.pageW - (L.cols * L.w + (L.cols - 1) * L.gap)) / 2 + L.dx;
+  L.rows = 1;
+  L.rowPitch = L.h;
+  L.top = L.dy;
   L.perPage = L.cols;
   return L;
+}
+
+/** The layout of an A4 sticker sheet: labels across and down from the top left corner of the page. */
+export function a4Layout(settings) {
+  const s = withDefaults(A4_DEFAULTS, settings);
+  const L = {
+    kind: 'a4',
+    w: s['A4 label width mm'], h: s['A4 label height mm'],
+    cols: Math.max(1, Math.round(s['A4 labels across'])), rows: Math.max(1, Math.round(s['A4 labels down'])),
+    gap: s['A4 gap across mm'], gapY: s['A4 gap down mm'], top: s['A4 top margin mm'], left: s['A4 left margin mm'],
+    pageW: A4_W, pageH: A4_H,
+  };
+  L.colPitch = L.w + L.gap;
+  L.rowPitch = L.h + L.gapY;
+  L.perPage = L.cols * L.rows;
+  return L;
+}
+
+/** What is wrong with an A4 layout (labels past the edge of the page), or '' when it fits. */
+export function a4Problem(L) {
+  const right = L.left + L.cols * L.w + (L.cols - 1) * L.gap;
+  const bottom = L.top + L.rows * L.h + (L.rows - 1) * L.gapY;
+  if (right > A4_W + 0.01) return `The labels reach ${Math.round(right * 10) / 10} mm across, but A4 is ${A4_W} mm wide. Check the numbers on the pack.`;
+  if (bottom > A4_H + 0.01) return `The labels reach ${Math.round(bottom * 10) / 10} mm down, but A4 is ${A4_H} mm tall. Check the numbers on the pack.`;
+  return '';
+}
+
+/** The value a setting has in an A4 layout, for the alignment form. */
+export function a4Value(L, k) {
+  return {
+    'A4 labels across': L.cols, 'A4 labels down': L.rows, 'A4 label width mm': L.w, 'A4 label height mm': L.h,
+    'A4 gap across mm': L.gap, 'A4 gap down mm': L.gapY, 'A4 top margin mm': L.top, 'A4 left margin mm': L.left,
+  }[k];
 }
 
 /** The value a setting has in this layout, for the alignment form. */
@@ -51,7 +105,10 @@ export function sticker(code, L, labelLeft = 0) {
   const text = barcodeText(code);
   const modules = moduleCount(text);
   let mod = MODULE;
-  if (modules * mod > L.w - 2) mod = DOT; // a label too narrow for 0.25 mm bars: thinner bars rather than cut off
+  if (L.kind === 'a4') {
+    // A normal printer has dots far finer than the TSC: bars a little wider where they fit, with room either side.
+    mod = [0.3, 0.25, 0.2, 0.15].find((m) => modules * m <= L.w - 4) || 0.15;
+  } else if (modules * mod > L.w - 2) mod = DOT; // a label too narrow for 0.25 mm bars: thinner bars rather than cut off
   const barsW = modules * mod;
   const barsH = Math.min(13, L.h * 0.52);
   const textH = Math.min(3, L.h * 0.12);
@@ -80,28 +137,33 @@ function testLabel(n, L, labelLeft, sample) {
 }
 
 /**
- * Pages of labels: one page per row of the roll. codes: one entry per label, in order.
- * opts.test: one test row instead (opts.sample: a code for its barcode); opts.outline: dashed label outlines.
+ * Pages of labels: one page per row of the roll, or per A4 sheet. codes: one entry per label, in order.
+ * opts.test: one test page instead (opts.sample: a code for its barcode); opts.outline: dashed label outlines;
+ * opts.start: on an A4 sheet, the label to start at (1 is the top left; the ones before it are left blank).
  */
 export function sheets(codes, L, opts = {}) {
   const out = [];
-  const queue = opts.test ? Array.from({ length: L.cols }, () => null) : codes.slice();
+  const queue = opts.test ? Array.from({ length: L.perPage }, () => null) : codes.slice();
   let page = null;
-  let pos = 0;
+  let pos = opts.test ? 0 : firstPos(L, opts.start);
+  if (pos && queue.length) {
+    page = newPage(L);
+    out.push(page);
+  }
   while (queue.length) {
-    if (!page || pos >= L.cols) {
-      page = h('div', { class: 'sheet' });
-      page.style.width = L.pageW + 'mm';
-      page.style.height = L.pageH + 'mm';
+    if (!page || pos >= L.perPage) {
+      page = newPage(L);
       out.push(page);
       pos = 0;
     }
     const code = queue.shift();
-    const left = L.left + pos * L.colPitch;
+    const col = pos % L.cols;
+    const row = Math.floor(pos / L.cols);
+    const left = L.left + col * L.colPitch;
     const el = opts.test ? testLabel(pos + 1, L, left, opts.sample) : sticker(code, L, left);
     el.style.position = 'absolute';
     el.style.left = left + 'mm';
-    el.style.top = L.dy + 'mm';
+    el.style.top = (L.top + row * L.rowPitch) + 'mm';
     if (opts.outline) el.classList.add('outline');
     page.appendChild(el);
     pos++;
@@ -109,7 +171,21 @@ export function sheets(codes, L, opts = {}) {
   return out;
 }
 
-/** Prints with the browser's print window: one page per row, the page as big as one row of the roll. */
+function newPage(L) {
+  const page = h('div', { class: 'sheet' + (L.kind === 'a4' ? ' a4' : '') });
+  page.style.width = L.pageW + 'mm';
+  page.style.height = L.pageH + 'mm';
+  return page;
+}
+
+/** Where the first label goes: 0 on the roll or a new sheet, start - 1 on a partly used A4 sheet. */
+function firstPos(L, start) {
+  if (L.kind !== 'a4') return 0;
+  const n = Math.floor(Number(start) || 1);
+  return Math.min(Math.max(n, 1), L.perPage) - 1;
+}
+
+/** Prints with the browser's print window: one page per row of the roll (as big as the row), or per A4 sheet. */
 export function print(codes, L, opts) {
   let area = document.getElementById('print-area');
   if (!area) {
@@ -129,7 +205,14 @@ export function print(codes, L, opts) {
   setTimeout(() => window.print(), 50);
 }
 
-/** How many rows of the roll a print uses. */
-export function sheetCount(n, L) {
-  return n ? Math.ceil(n / L.cols) : 0;
+/** How many rows of the roll, or A4 sheets, a print uses. start: the first label on a partly used A4 sheet. */
+export function sheetCount(n, L, start) {
+  return n ? Math.ceil((n + firstPos(L, start)) / L.perPage) : 0;
+}
+
+/** The label to start at next time on the last A4 sheet of a print, or 0 when that sheet is used up. */
+export function nextStart(n, L, start) {
+  if (!n || L.kind !== 'a4') return 0;
+  const used = (n + firstPos(L, start)) % L.perPage;
+  return used ? used + 1 : 0;
 }
