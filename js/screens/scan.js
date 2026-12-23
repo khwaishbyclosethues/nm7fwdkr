@@ -344,8 +344,9 @@ export function renderScan(view, opts = {}) {
       const d = (s && s.design) || {};
       const fresh = line.code === list.last;
       const step = (n) => {
+        const before = line.qty;
         line.qty = Math.max(1, Math.min(500, line.qty + n));
-        line.how = 'manual';
+        handStep(line, line.qty - before);
         saveList();
         drawMiddle();
       };
@@ -363,7 +364,7 @@ export function renderScan(view, opts = {}) {
       return h('div', { class: 'count-line scan-line' + (fresh ? ' fresh' : '') },
         s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '' }) : h('div', { class: 'thumb-empty' }),
         h('div', { class: 'grow' },
-          h('div', { class: 'mono small' }, line.code, ' ', proofMark(line.how), fresh ? h('span', { class: 'just' }, 'just scanned') : null),
+          h('div', { class: 'mono small' }, line.code, ' ', proofMark(proofOf(line)), fresh ? h('span', { class: 'just' }, 'just scanned') : null),
           h('div', { class: 'ellipsis' }, s ? designNo(d.no) + ' ' + (d.title || '') : 'This code is not in the product list any more'),
           priceSmall(s),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
@@ -403,7 +404,7 @@ export function renderScan(view, opts = {}) {
       [{ label: 'Save', value: true, kind: 'primary' }, { label: 'Not yet', value: false }]);
       if (!ok) return;
     }
-    for (const line of known.slice().sort((x, y) => x.at - y.at)) send(catalog.find(line.code), line.qty, line.how);
+    for (const line of known.slice().sort((x, y) => x.at - y.at)) send(catalog.find(line.code), line.qty, proofOf(line));
     list.lines = unknown;
     list.last = '';
     st.orderRef = '';
@@ -493,15 +494,16 @@ export function renderScan(view, opts = {}) {
       const was = s && seeStock ? s[lk] : null;
       const ns = s && seeStock ? s.ns || 0 : 0;
       const step = (d) => {
+        const before = line.n;
         line.n = Math.max(0, line.n + d);
-        line.how = 'manual';
+        handStep(line, line.n - before);
         saveCount();
         drawMiddle();
       };
       return h('div', { class: 'count-line' },
         s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '' }) : h('div', { class: 'thumb-empty' }),
         h('div', { class: 'grow' },
-          h('div', { class: 'mono small' }, code, ' ', proofMark(line.how)),
+          h('div', { class: 'mono small' }, code, ' ', proofMark(proofOf(line, true))),
           h('div', { class: 'ellipsis' }, s ? designNo(s.design.no) + ' ' + s.design.title : '?'),
           priceSmall(s),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
@@ -565,7 +567,7 @@ export function renderScan(view, opts = {}) {
     st.location = loc;
     for (const code of codes) {
       const s = catalog.find(code);
-      if (s) send(s, 1, count.lines[code].how, count.lines[code].n);
+      if (s) send(s, 1, proofOf(count.lines[code], true), count.lines[code].n);
     }
     for (const s of zero) send(s, 1, 'manual', 0); // not scanned: marked as a hand change
     st.action = was;
@@ -681,7 +683,24 @@ function dirClass(a) {
   return d > 0 ? 'in' : d < 0 ? 'out' : 'other';
 }
 
-/** The weaker proof wins: one typed code or hand change makes the whole entry typed or manual. */
+/**
+ * A line remembers how its pieces were read (scan or typed) and how many were added with + (line.plus).
+ * + adds a piece nobody scanned: the line becomes a hand change. − takes a piece off: first one added with +,
+ * else one that was read twice by mistake, so the pieces left keep their Scanned mark.
+ */
+function handStep(line, d) {
+  if (d > 0) line.plus = (line.plus || 0) + d;
+  else if (d < 0 && line.plus) line.plus = Math.max(0, line.plus + d);
+}
+
+/** The mark a line is saved with. A count of 0 has no scanned piece left, so it is a hand change. */
+function proofOf(line, isCount) {
+  if (line.how === 'manual' || line.plus > 0) return 'manual';
+  if (isCount && !(line.n > 0)) return 'manual';
+  return line.how || 'scan';
+}
+
+/** The weaker proof wins: one typed code makes the whole entry typed. */
 function worse(a, b) {
   const rank = { scan: 0, typed: 1, manual: 2 };
   return (rank[b] || 0) > (rank[a] || 0) ? b : a;
