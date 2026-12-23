@@ -108,6 +108,8 @@ function todayReport(view) {
             line('Damaged written off', d.stock.writtenOff), line('Moves between places', d.stock.moved),
             line('Hand corrections', d.stock.corrections, '#reports/changes'), line('Stock counts saved', d.stock.counts),
             line('Website updates that failed', d.websiteErrors, can('website:retry') ? '#admin' : null, true),
+            d.website && d.day === d.today ? line('Sizes different on Shopify (check at ' + String(d.website.at).slice(11, 16) + ')', d.website.differ,
+              can('website:check') ? '#admin' : null, true) : null,
           ], 'No stock changes on this day.'),
           d.people.length ? card('Who did what', d.people.map((p) => line(String(p.user).split('@')[0], p.changes + (p.changes === 1 ? ' change' : ' changes')))) : null)));
   }
@@ -116,11 +118,25 @@ function todayReport(view) {
   return liveReload(() => load(true));
 }
 
-/** Loads an open report again (without "Loading…") when a phone saves a change: see live in api.js. */
+/**
+ * Loads an open report again (without "Loading…") when a phone saves a change: see live in api.js. One load at a
+ * time: changes that arrive while a report loads make one more load when it is done, not one each.
+ */
 function liveReload(fn) {
-  const on = () => fn();
+  let running = false, again = false, off = false;
+  const on = async () => {
+    if (running) { again = true; return; }
+    running = true;
+    try {
+      do { again = false; await fn(); } while (again && !off);
+    } catch (e) {
+      // the report shows its own message; the next change tries again
+    } finally {
+      running = false;
+    }
+  };
   window.addEventListener('ss-changed', on);
-  return () => window.removeEventListener('ss-changed', on);
+  return () => { off = true; window.removeEventListener('ss-changed', on); };
 }
 
 /* ------------------------------------------------------------------ sales: what sold, best first */

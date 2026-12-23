@@ -160,8 +160,10 @@ export function dialog(title, content, buttons) {
   });
 }
 
+/** A photo address at a size: Shopify's pictures can be asked for smaller; other links and gallery photos stay as they are. */
 export function shopifyImg(url, width) {
   if (!url) return '';
+  if (!/^https:\/\/(cdn\.shopify\.com\/|[^/?#]+\/cdn\/shop\/)/.test(url)) return url;
   return url + (url.includes('?') ? '&' : '?') + 'width=' + width;
 }
 

@@ -4,7 +4,7 @@ import { h, put, add, clear, icon, proofMark, toast, beep, dialog, shopifyImg, d
 import { catalog, queue, call } from '../api.js';
 import { CameraScanner, KeyTiming } from '../scanner.js';
 import { S, ACTIONS, ORDER_SOURCES, can, remember, recall } from '../state.js';
-import { productCard, locKey } from '../components.js';
+import { productCard, priceSmall, locKey } from '../components.js';
 import { scanSwitch } from './sell.js';
 
 const sizes = (n) => n + (n === 1 ? ' size' : ' sizes');
@@ -365,6 +365,7 @@ export function renderScan(view, opts = {}) {
         h('div', { class: 'grow' },
           h('div', { class: 'mono small' }, line.code, ' ', proofMark(line.how), fresh ? h('span', { class: 'just' }, 'just scanned') : null),
           h('div', { class: 'ellipsis' }, s ? designNo(d.no) + ' ' + (d.title || '') : 'This code is not in the product list any more'),
+          priceSmall(s),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
             have !== null && have !== undefined ? h('span', { class: short ? 'warnc' : '' }, ` · ${st.location} has ${have}`) : null,
             ns ? h('span', { class: 'notscanned' }, ` · ${ns} not scanned`) : null)),
@@ -502,6 +503,7 @@ export function renderScan(view, opts = {}) {
         h('div', { class: 'grow' },
           h('div', { class: 'mono small' }, code, ' ', proofMark(line.how)),
           h('div', { class: 'ellipsis' }, s ? designNo(s.design.no) + ' ' + s.design.title : '?'),
+          priceSmall(s),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
             was !== null && was !== undefined ? h('span', { class: line.n === was ? 'ok' : 'warnc' }, ' · in hand ' + was) : null,
             ns ? h('span', { class: 'notscanned' }, ' · ' + ns + ' not scanned') : null)),

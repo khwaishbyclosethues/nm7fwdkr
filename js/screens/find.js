@@ -5,18 +5,26 @@ import { S, ACTIONS, can, canMove, go, recall, remember } from '../state.js';
 import { seg, field } from './scan.js';
 import { typeBadge, priceLine, showHistory } from '../components.js';
 import { addToLabels } from './labels.js';
+import { renderArticleForm } from './article.js';
 
 export function renderFind(view, productId) {
+  if (productId === 'new') {
+    if (!can('articles:add')) { go('find'); return undefined; }
+    renderArticleForm(view, null);
+    return undefined;
+  }
   if (productId) return renderDesign(view, productId);
   const st = recall('find', { q: '', filter: 'all' });
   const input = h('input', { class: 'input search', type: 'search', placeholder: 'Design no., name, code or colour', value: st.q,
     'aria-label': 'Search', oninput: debounce((e) => { st.q = e.target.value; remember('find', st); draw(); }, 150) });
   const filters = [['all', 'All'], ['ready', 'Ready to ship'], ['pre', 'Pre-order']];
   if (can('stock:view')) filters.push(['instock', 'In hand'], ['unchecked', 'Not scanned yet']);
+  if ([...catalog.designs.values()].some((d) => d.hand)) filters.push(['hand', 'Not on website']);
   const chipRow = h('div', { class: 'chips' });
   const grid = h('div', { class: 'design-grid' });
   const count = h('p', { class: 'muted small' });
-  put(view, h('section', { class: 'card' }, input, chipRow, count), grid);
+  const addBtn = can('articles:add') ? h('a', { class: 'btn', href: '#find/new' }, icon('plus'), 'Add an article by hand') : null;
+  put(view, h('section', { class: 'card' }, input, chipRow, h('div', { class: 'row between wrap gap' }, count, addBtn)), grid);
 
   function drawChips() {
     put(chipRow, filters.map(([k, label]) => h('button', { class: 'chip' + (st.filter === k ? ' on' : ''),
@@ -28,6 +36,7 @@ export function renderFind(view, productId) {
     if (st.filter === 'pre') return d.type === 'Pre-order';
     if (st.filter === 'instock') return d.sizes.some((s) => s.total > 0);
     if (st.filter === 'unchecked') return d.sizes.some((s) => s.ns > 0);
+    if (st.filter === 'hand') return d.hand;
     return true;
   }
 
@@ -66,6 +75,7 @@ function designTile(d) {
     h('div', { class: 'dtile-body' },
       h('div', { class: 'row between' }, h('span', { class: 'dno' }, designNo(d.no)), typeBadge(d.type)),
       h('div', { class: 'dtile-title' }, d.title),
+      d.hand ? h('div', { class: 'hand-note' }, 'Not on website') : null,
       h('div', { class: 'small muted' }, d.sizes.length + ' sizes', total !== null ? ' · ' + total + ' in hand' : ''),
       ns ? h('div', { class: 'small notscanned' }, ns + ' not scanned yet') : null));
 }
@@ -78,7 +88,7 @@ function renderDesign(view, productId) {
     if (s) go('find/' + s.productId); else toast('No size has the code ' + code, 'error');
   };
   // Numbers changed by a scan on any phone show here within seconds (not while a change box is open on top).
-  const onCat = () => { if (!document.querySelector('.modal-wrap')) drawDesign(view, productId); };
+  const onCat = () => { if (!document.querySelector('.modal-wrap') && !view.querySelector('.article-form')) drawDesign(view, productId); };
   catalog.listeners.add(onCat);
   return () => { S.codeHandler = null; catalog.listeners.delete(onCat); };
 }
@@ -103,6 +113,9 @@ function drawDesign(view, productId) {
   const anyNotScanned = seeStock && d.sizes.some((s) => s.ns > 0);
   const lo = Math.min(...prices);
   const hi = Math.max(...prices);
+  const mrps = d.sizes.filter((s) => s.compareAt > s.price).map((s) => s.compareAt);
+  const mrpLo = Math.min(...mrps);
+  const mrpHi = Math.max(...mrps);
 
   const typeBox = can('designs:edit') ? h('div', { class: 'row gap wrap' }, h('span', { class: 'small muted' }, 'Type:'),
     ['Ready to ship', 'Pre-order'].map((t) => h('button', { class: 'chip' + (d.type === t ? ' on' : ''), onclick: () => setType(d, t, view) }, t)))
@@ -116,10 +129,10 @@ function drawDesign(view, productId) {
           anyNotScanned ? h('th', { class: 'num', title: 'Shopify has these, but nobody has scanned them yet' }, 'Not scanned') : null,
           anyDamaged ? h('th', { class: 'num' }, 'Damaged') : null, h('th', null, '')] : null,
         can('history') || HAND.some(canMove) ? h('th', null, '') : null)),
-      h('tbody', null, sizes.sort((a, b) => rank(a.size) - rank(b.size)).map((s) => h('tr', { class: s.onWebsite === 0 ? 'muted' : '' },
+      h('tbody', null, sizes.sort((a, b) => rank(a.size) - rank(b.size)).map((s) => h('tr', { class: s.onWebsite === 0 && !d.hand ? 'muted' : '' },
         h('td', null, h('span', { class: 'size-pill' }, s.size)),
-        h('td', { class: 'mono' }, s.code, s.onWebsite === 0 ? h('div', { class: 'small' }, 'not on website') : null),
-        h('td', { class: 'num' }, money(s.price)),
+        h('td', { class: 'mono' }, s.code, s.onWebsite === 0 && !d.hand ? h('div', { class: 'small' }, 'not on website') : null),
+        h('td', { class: 'num' }, money(s.price), s.compareAt > s.price ? h('div', { class: 'small muted' }, h('s', null, money(s.compareAt))) : null),
         seeStock ? [h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
           anyNotScanned ? h('td', { class: 'num notscanned' }, s.ns || '') : null,
           anyDamaged ? h('td', { class: 'num warnc' }, s.damaged || '') : null,
@@ -135,11 +148,14 @@ function drawDesign(view, productId) {
       h('div', { class: 'design-info' },
         h('div', { class: 'row gap' }, h('span', { class: 'dno big' }, designNo(d.no)), typeBadge(d.type)),
         h('h2', null, d.title),
-        h('div', { class: 'price' }, prices.length ? (lo === hi ? money(lo) : money(lo) + ' – ' + money(hi)) : 'No price in the sheet'),
+        d.hand ? h('div', { class: 'row gap wrap' }, h('span', { class: 'hand-note' }, 'Added by hand · not on the website'),
+          can('articles:add') ? h('button', { class: 'btn small', onclick: () => { renderArticleForm(view, d, () => drawDesign(view, productId)); window.scrollTo(0, 0); } }, 'Change') : null) : null,
+        h('div', { class: 'price' }, prices.length ? (lo === hi ? money(lo) : money(lo) + ' – ' + money(hi)) : 'No price in the sheet',
+          mrps.length ? h('span', { class: 'mrp muted' }, 'MRP ', h('s', null, mrpLo === mrpHi ? money(mrpLo) : money(mrpLo) + ' – ' + money(mrpHi))) : null),
         d.url ? h('a', { href: d.url, target: '_blank', rel: 'noopener', class: 'small' }, icon('globe'), ' See on website') : null,
         typeBox,
         can('labels') ? h('div', { class: 'row gap wrap' },
-          h('button', { class: 'btn', onclick: () => { addToLabels(d.sizes.filter((s) => s.onWebsite !== 0), 1); toast('Added 1 sticker per size to the sticker list.', 'ok'); } }, icon('print'), '1 sticker per size'),
+          h('button', { class: 'btn', onclick: () => { addToLabels(d.sizes.filter((s) => d.hand || s.onWebsite !== 0), 1); toast('Added 1 sticker per size to the sticker list.', 'ok'); } }, icon('print'), '1 sticker per size'),
           seeStock ? h('button', { class: 'btn', title: 'One sticker for each piece in hand and each piece not scanned yet', onclick: () => {
             const list = d.sizes.filter((s) => s.total + (s.ns || 0) > 0);
             if (!list.length) { toast('No pieces for this design.', 'error'); return; }

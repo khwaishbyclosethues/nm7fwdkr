@@ -29,9 +29,16 @@ export function stockLine(s) {
 }
 
 export function priceLine(s) {
-  if (s.price === null || s.price === undefined) return h('div', { class: 'price muted' }, 'No price in the sheet');
+  if (s.price === null || s.price === undefined || s.price === '') return h('div', { class: 'price muted' }, 'No price in the sheet');
   return h('div', { class: 'price' }, money(s.price),
-    s.compareAt && s.compareAt > s.price ? h('s', { class: 'muted' }, money(s.compareAt)) : null);
+    s.compareAt && s.compareAt > s.price ? h('span', { class: 'mrp muted' }, 'MRP ', h('s', null, money(s.compareAt))) : null);
+}
+
+/** The price on one line of a list: "₹2,499 · MRP ₹3,299" (MRP crossed out), or nothing when there is no price. */
+export function priceSmall(s) {
+  if (!s || s.price === null || s.price === undefined || s.price === '') return null;
+  return h('div', { class: 'small price-sm' }, h('b', null, money(s.price)),
+    s.compareAt && s.compareAt > s.price ? h('span', { class: 'muted' }, ' · MRP ', h('s', null, money(s.compareAt))) : null);
 }
 
 /** The details shown when a piece is scanned: photo, name, colour, size, price, stock. */

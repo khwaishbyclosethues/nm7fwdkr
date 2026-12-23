@@ -219,6 +219,8 @@ export function renderOrders(view, openId) {
               h('span', { class: 'small muted' }, o.fulfilled)) : null,
             o.typed && o.lines[0] && o.lines[0].note && o.state !== 'Cancelled' && !/not in hand/.test(o.lines[0].note) ? h('p', { class: 'small' }, 'Note: ', o.lines[0].note) : null,
             o.state === 'Not marked shipped' ? h('p', { class: 'error small' }, icon('warn'), ' The website did not accept it: ', o.fulfilled.replace(/^error: /, '')) : null,
+            o.state === 'Packed' && !o.typed && S.me.website && !S.me.websiteSync ? h('p', { class: 'small warnc' }, icon('warn'),
+              ' Sync with Shopify is off, so STOCKSHELF does not mark it shipped. Mark it shipped in Shopify: STOCKSHELF sees that within 5 minutes and closes it here.') : null,
             trackBox, manage),
           open ? h('section', { class: 'card cam-card' },
             h('div', { class: 'cam' }, video, h('div', { class: 'cam-guide' }), camMsg),

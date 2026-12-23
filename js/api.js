@@ -125,11 +125,18 @@ async function getToken() {
 
 /* ------------------------------------------------------------------ calls */
 
-export async function call(action, params, _retried) {
+/**
+ * One call to the STOCKSHELF server. opts.timeout (ms): give up after that long (the live check uses it, so a call
+ * stuck on a weak signal does not stop the numbers updating).
+ */
+export async function call(action, params, opts) {
+  opts = opts || {};
   if (!CFG.API_URL || CFG.API_URL.includes('PASTE')) throw new Error('STOCKSHELF is not connected yet: the API address is missing in config.js.');
   const usedSession = sessionFresh();
   const auth = usedSession ? { session: session.s } : { idToken: await getToken() };
   let res;
+  const stop = opts.timeout && typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = stop ? setTimeout(() => stop.abort(), opts.timeout) : null;
   try {
     res = await fetch(CFG.API_URL, {
       method: 'POST',
@@ -137,11 +144,14 @@ export async function call(action, params, _retried) {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ ...auth, action, params: params || {} }),
       redirect: 'follow',
+      signal: stop ? stop.signal : undefined,
     });
   } catch (e) {
     const err = new Error('No connection. Check the internet and try again.');
     err.offline = true;
     throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   if (!res.ok) {
     const err = new Error('The STOCKSHELF server did not answer (' + res.status + ').');
@@ -159,7 +169,7 @@ export async function call(action, params, _retried) {
       session = null;
       save(KEYS.session, null);
       // A session an Admin ended (or an old one): try once more with the Google sign-in.
-      if (usedSession && !_retried) return call(action, params, true);
+      if (usedSession && !opts.retried) return call(action, params, { ...opts, retried: true });
       token = null;
       save(KEYS.token, null);
       throw new SignInNeeded(body.error);
@@ -224,12 +234,12 @@ export const catalog = {
     this.v = Number(data.v) || 0;
     const cols = data.cols;
     // A photo kept in full (not on the usual Shopify path) is used as it is.
-    const photo = (x) => (!x ? '' : /^https?:\/\//.test(x) ? x : data.imgPrefix + x);
+    const photo = (x) => (!x ? '' : /^(https?:\/\/|data:image\/)/.test(x) ? x : data.imgPrefix + x);
     this.designs = new Map();
     for (const [pid, d] of Object.entries(data.designs)) {
       this.designs.set(pid, {
         productId: pid, no: d[0], title: d[1], type: d[2], image: photo(d[3]),
-        url: d[4] ? data.urlPrefix + d[4] : '', sizes: [],
+        url: d[4] ? data.urlPrefix + d[4] : '', hand: d[5] === 1, sizes: [],
       });
     }
     this.byCode = new Map();
@@ -474,7 +484,10 @@ window.addEventListener('online', () => queue.run());
 // While STOCKSHELF is open, the phone asks every LIVE_MS whether anything changed in the sheet (a cheap call), and
 // gets the stock numbers of the sizes another phone changed. Screens that show numbers redraw, and open reports
 // load again (the 'ss-changed' event). Nothing is asked while the phone is locked or STOCKSHELF is in the background.
-const LIVE_MS = 20000;
+// Every 3 seconds: a scan saved on one phone shows on the others about 5 seconds after it was made (Google takes
+// 1 to 3 seconds to save it, then up to 3 seconds until the next question, then about a second for the answer).
+const LIVE_MS = 3000;
+const LIVE_TIMEOUT = 10000;
 
 export const live = {
   timer: null,
@@ -498,7 +511,7 @@ export const live = {
 
   /** Soon after this phone's own change reached the sheet. */
   soon() {
-    this.later(1500);
+    this.later(400);
   },
 
   async check() {
@@ -507,7 +520,7 @@ export const live = {
     if (this.busy) return;
     this.busy = true;
     try {
-      const res = await call('pulse', { since: catalog.v });
+      const res = await call('pulse', { since: catalog.v }, { timeout: LIVE_TIMEOUT });
       if (res.full) {
         await catalog.refresh();
         window.dispatchEvent(new CustomEvent('ss-changed'));

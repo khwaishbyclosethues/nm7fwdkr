@@ -7,8 +7,8 @@ import { field, seg } from './scan.js';
 import { billSetupChanged } from './bills.js';
 
 const ROLES = {
-  Admin: 'Everything, and the only role that adds people, changes roles, settings and the website keys.',
-  Editor: 'Everything else: all scanning and changes, undo of any change, orders, credit notes (cancel too), rename approvals, website check, stickers, reports.',
+  Admin: 'Everything, and the only role that adds people, changes roles, settings, the website keys and Sync with Shopify (and makes the website match).',
+  Editor: 'Everything else: all scanning and changes, undo of any change, orders, credit notes (cancel too), rename approvals, the website check (to look), adding articles by hand, stickers, reports.',
   Scanner: 'Scans pieces in and out, packs website orders and counts stock. Sees name, size, colour, photo and price, not stock numbers.',
 };
 
@@ -43,7 +43,8 @@ async function drawRenames(box) {
   put(box, 
     h('div', { class: 'row between' }, h('h2', null, 'Rename to Ready to Ship'), waiting.length ? h('span', { class: 'badge badge-pre' }, waiting.length + ' waiting') : null),
     h('p', { class: 'help' }, 'A piece of a pre-order design was scanned in. Approving changes the name on the website and makes the design "Ready to ship" in STOCKSHELF. You can edit the new name first.'),
-    S.me.website ? null : h('p', { class: 'error small' }, icon('warn'), ' The website is not connected yet, so renames cannot be approved.'),
+    S.me.website ? S.me.websiteSync ? null : h('p', { class: 'small warnc' }, icon('warn'), ' Sync with Shopify is off, so renames cannot be approved yet (the name on the website would not change).')
+      : h('p', { class: 'error small' }, icon('warn'), ' The website is not connected yet, so renames cannot be approved.'),
     waiting.length ? waiting.map((r) => renameItem(r, box)) : h('p', { class: 'muted' }, 'Nothing waiting.'),
     done.length ? h('details', null, h('summary', null, 'Recent decisions'), h('ul', { class: 'plain small' }, done.map((r) =>
       h('li', null, h('b', null, r.status), ' · ', r.suggested, h('span', { class: 'muted' }, ' · ', String(r.decided).slice(0, 16), ' ', String(r.decidedBy).split('@')[0]))))) : null);
@@ -91,8 +92,10 @@ async function drawWebsite(box) {
   };
   put(box, 
     h('h2', null, 'Website stock'),
-    h('p', null, S.me.website ? h('span', { class: 'ok' }, icon('check'), ' Connected: website stock changes with every scan.')
-      : h('span', { class: 'error' }, icon('warn'), ' Not connected yet. Stock changes are kept in the sheet; after connecting, run the Website check below to bring the website in line.')),
+    h('p', null, !S.me.website ? h('span', { class: 'error' }, icon('warn'), ' Not connected yet. Stock changes are kept in the sheet; after connecting, run the Website check below to bring the website in line.')
+      : S.me.websiteSync ? h('span', { class: 'ok' }, icon('check'), ' Connected, sync on: website stock changes with every scan.')
+        : h('span', null, icon('globe'), ' Connected, sync off: STOCKSHELF reads website orders but changes nothing on Shopify.')),
+    S.me.website ? syncSwitch(box) : null,
     can('settings') ? connectForm(box) : S.me.website ? null : h('p', { class: 'small muted' }, 'An Admin connects the website.'),
     bad.length ? [
       h('p', null, bad.length + ' change(s) did not reach the website.'),
@@ -100,6 +103,41 @@ async function drawWebsite(box) {
         String(r.time).slice(5, 16), h('div', { class: 'error' }, r.websiteResult), h('button', { class: 'btn small', onclick: () => retry(r.code) }, 'Try again')))),
       h('button', { class: 'btn primary', onclick: () => retry(null) }, icon('sync'), 'Try all again'),
     ] : h('p', { class: 'muted' }, 'No problems.'));
+}
+
+/**
+ * Sync with Shopify: off after connecting. While off, nothing is written to Shopify (stock, orders marked shipped,
+ * new names). Admins turn it on once, and it stays on until an Admin turns it off.
+ */
+function syncSwitch(box) {
+  const on = !!S.me.websiteSync;
+  const mine = can('website:sync');
+  const sw = h('button', { class: 'switch' + (on ? ' on' : ''), role: 'switch', 'aria-checked': String(on), disabled: !mine,
+    'aria-label': 'Sync with Shopify', onclick: async () => {
+      const want = !on;
+      const ok = await dialog(want ? 'Turn on Sync with Shopify?' : 'Turn off Sync with Shopify?', want
+        ? h('div', null, h('p', null, 'From now on every scan, sale, return and stock count changes the stock on the website too, ',
+          'orders are marked shipped in Shopify when packed with an India Post number, and approved names go to the website.'),
+        h('p', null, 'Sizes changed while sync was off are not sent one by one. The website check runs next: press ', h('b', null, 'Make the website match'),
+          ' so Shopify has exactly STOCKSHELF\'s numbers.'))
+        : h('p', null, 'STOCKSHELF will stop changing Shopify: stock, shipped orders and names stay as they are on the website. ' +
+          'Website orders still come in, and the check still runs every hour.'),
+      [{ label: want ? 'Turn on' : 'Turn off', value: true, kind: 'primary' }, { label: 'Cancel', value: false }]);
+      if (!ok) return;
+      sw.disabled = true;
+      try {
+        const res = await call('websiteSync', { on: want });
+        S.me.websiteSync = res.on;
+        toast(res.on ? 'Sync with Shopify is on.' : 'Sync with Shopify is off.', 'ok');
+        drawWebsite(box);
+        if (checkBox) drawCheck(checkBox, res.on);
+      } catch (e) { toast(e.message, 'error'); sw.disabled = false; }
+    } }, h('span', { class: 'knob' }));
+  return h('div', { class: 'sync-row' },
+    h('div', { class: 'row gap' }, sw, h('b', null, 'Sync with Shopify: ', on ? 'On' : 'Off')),
+    h('p', { class: 'help' }, on ? 'STOCKSHELF changes the website\'s stock with every scan and marks packed orders shipped.'
+      : 'Nothing is sent to Shopify. Website orders still come in, and the website check still runs every hour, so you can see what differs.',
+    mine ? '' : ' Only an Admin can turn this ' + (on ? 'off.' : 'on.')));
 }
 
 /** Where the Admin pastes the Shopify app's two keys. They go straight to the sheet's script and are never shown again. */
@@ -112,11 +150,12 @@ function connectForm(box) {
       const res = await call('connectShopify', { clientId: id.value, clientSecret: secret.value });
       secret.value = '';
       S.me.website = true;
+      S.me.websiteSync = !!res.sync;
       const warn = [];
       if (res.missingScopes.length) warn.push('The app is missing these permissions: ' + res.missingScopes.join(', ') + '. Add them to the app version, release it, then connect again.');
       if (res.location !== 'ok') warn.push(res.location);
       if (res.orders !== 'ok') warn.push('Orders cannot be read yet (' + res.orders + '). Check step 3 (protected customer data) and the order permissions.');
-      toast(warn.length ? 'Connected, but: ' + warn.join(' ') : 'Website connected.', warn.length ? 'error' : 'ok');
+      toast(warn.length ? 'Connected, but: ' + warn.join(' ') : 'Website connected. Sync with Shopify is off until an Admin turns it on.', warn.length ? 'error' : 'ok');
       drawWebsite(box);
     } catch (e) {
       toast(e.message, 'error');
@@ -138,34 +177,56 @@ function connectForm(box) {
 
 /* ------------------------------------------------------------------ website check */
 
-function drawCheck(box) {
-  const go = h('button', { class: 'btn', disabled: !S.me.website, onclick: () => run() }, icon('globe'), 'Check website counts');
-  put(box, h('h2', null, 'Website check'),
-    h('p', { class: 'help' }, 'Compares every size\'s count on the website with STOCKSHELF\'s (pieces in hand, plus what is kept for pre-orders). ' +
-      'Run it after connecting the website, and now and then to catch changes made in Shopify.'), go);
+let checkBox = null;
+
+/**
+ * The website check: STOCKSHELF compares every size with Shopify by itself every hour (and when asked). The
+ * differences are listed here; an Admin presses Fix, and only while Sync with Shopify is on.
+ */
+async function drawCheck(box, runNow) {
+  checkBox = box;
+  const go = h('button', { class: 'btn', disabled: !S.me.website, onclick: () => run() }, icon('globe'), 'Check now');
+  const help = h('p', { class: 'help' }, 'Compares every size\'s count on the website with STOCKSHELF\'s (pieces in hand, plus what is kept for pre-orders). ' +
+    'It runs by itself every hour; nothing changes on Shopify until an Admin presses Make the website match.');
+  if (runNow) { run(); return; }
+  put(box, h('h2', null, 'Website check'), help, S.me.website ? h('p', { class: 'muted' }, 'Loading the last check…') : null, go);
+  if (!S.me.website) return;
+  let last = null;
+  try { last = await call('websiteCheckLast', {}); } catch (e) { last = null; }
+  if (checkBox !== box || !box.isConnected) return;
+  if (last) show(last, true); else put(box, h('h2', null, 'Website check'), help, h('p', { class: 'muted' }, 'No check yet: the first one runs within the hour.'), go);
 
   async function run() {
-    go.disabled = true;
     put(box, h('h2', null, 'Website check'), h('p', { class: 'muted' }, 'Checking every size (this takes a little while)…'));
     let res;
     try { res = await call('websiteCheck', {}); } catch (e) { toast(e.message, 'error'); drawCheck(box); return; }
+    show(res, false);
+  }
+
+  function show(res, saved) {
     const counts = res.mismatches.filter((m) => m.kind === 'count');
     const pre = res.mismatches.filter((m) => m.kind === 'preorder');
+    const fixer = can('website:sync');
     put(box, h('h2', null, 'Website check'),
-      h('p', null, res.checked, ' sizes checked at ', String(res.at).slice(11, 16), '. ',
-        counts.length || pre.length ? '' : h('span', { class: 'ok' }, icon('check'), ' Everything agrees.')),
+      h('p', null, res.checked, ' sizes checked ', saved ? 'by itself ' : '', 'at ', String(res.at).slice(11, 16),
+        String(res.at).slice(0, 10) !== new Date().toISOString().slice(0, 10) ? ' on ' + String(res.at).slice(0, 10) : '', '. ',
+        counts.length || pre.length ? '' : h('span', { class: 'ok' }, icon('check'), ' Shopify and STOCKSHELF are the same.')),
+      (counts.length || pre.length) && !fixer ? h('p', { class: 'small muted' }, 'An Admin makes the website match.') : null,
+      (counts.length || pre.length) && fixer && !S.me.websiteSync ? h('p', { class: 'small warnc' }, icon('warn'),
+        ' Sync with Shopify is off: turn it on (above) to make the website match.') : null,
       counts.length ? group('Counts that differ', 'The website shows a different number from the pieces STOCKSHELF has.', counts) : null,
       pre.length ? group('Pre-order sizes shown as sold out', 'STOCKSHELF keeps 1 on the website for pre-order sizes, so customers can order them. ' +
         'Making these match makes them orderable again. Leave them if they are sold out on purpose.', pre) : null,
       res.more ? h('p', { class: 'small muted' }, '…and ', res.more, ' more. Fix these, then check again.') : null,
-      h('button', { class: 'btn small', onclick: () => run() }, icon('sync'), 'Check again'));
+      h('button', { class: 'btn small', onclick: () => run() }, icon('sync'), 'Check now'));
   }
 
   function group(title, help, list) {
+    const fixer = can('website:sync');
     const pick = new Set(list.map((m) => m.code));
-    const btn = h('button', { class: 'btn primary' }, 'Make the website match (' + pick.size + ')');
-    const refresh = () => { btn.textContent = 'Make the website match (' + pick.size + ')'; btn.disabled = !pick.size; };
-    btn.addEventListener('click', async () => {
+    const btn = fixer ? h('button', { class: 'btn primary', disabled: !S.me.websiteSync }, 'Make the website match (' + pick.size + ')') : null;
+    const refresh = () => { if (btn) { btn.textContent = 'Make the website match (' + pick.size + ')'; btn.disabled = !pick.size || !S.me.websiteSync; } };
+    if (btn) btn.addEventListener('click', async () => {
       const codes = [...pick];
       const ok = await dialog('Change ' + codes.length + ' sizes on the website?', h('p', null, 'Each size\'s website count is set to STOCKSHELF\'s number. This is noted in each size\'s history.'),
         [{ label: 'Change them', value: true, kind: 'primary' }, { label: 'Cancel', value: false }]);
@@ -178,17 +239,17 @@ function drawCheck(box) {
           out.forEach((x) => { if (String(x.result).startsWith('ok')) fixed++; else bad++; });
         } catch (e) { toast(e.message, 'error'); break; }
       }
-      toast(`${fixed} sizes changed on the website${bad ? ', ' + bad + ' could not be' : ''}.`, bad ? 'error' : 'ok');
-      drawCheck(box);
+      toast(`${fixed} size${fixed === 1 ? '' : 's'} changed on the website${bad ? ', ' + bad + ' could not be' : ''}.`, bad ? 'error' : 'ok');
+      drawCheck(box, true);
     });
     return h('div', { class: 'check-group' },
       h('h3', null, title, ' ', h('span', { class: 'badge badge-pre' }, list.length)),
       h('p', { class: 'help' }, help),
       h('div', { class: 'table-wrap check-table' }, h('table', { class: 'table' },
-        h('thead', null, h('tr', null, h('th', null, ''), h('th', null, 'Code'), h('th', null, 'Design'), h('th', { class: 'num' }, 'STOCKSHELF'), h('th', { class: 'num' }, 'Website'))),
+        h('thead', null, h('tr', null, fixer ? h('th', null, '') : null, h('th', null, 'Code'), h('th', null, 'Design'), h('th', { class: 'num' }, 'STOCKSHELF'), h('th', { class: 'num' }, 'Website'))),
         h('tbody', null, list.map((m) => h('tr', null,
-          h('td', null, h('input', { type: 'checkbox', checked: true, 'aria-label': 'Change ' + m.code,
-            onchange: (e) => { if (e.target.checked) pick.add(m.code); else pick.delete(m.code); refresh(); } })),
+          fixer ? h('td', null, h('input', { type: 'checkbox', checked: true, 'aria-label': 'Change ' + m.code,
+            onchange: (e) => { if (e.target.checked) pick.add(m.code); else pick.delete(m.code); refresh(); } })) : null,
           h('td', { class: 'mono' }, m.code), h('td', { class: 'small' }, m.title, ' · ', [m.colour, m.size].filter(Boolean).join(' · ')),
           h('td', { class: 'num' }, h('b', null, m.expected)), h('td', { class: 'num' }, m.website)))))),
       btn);
