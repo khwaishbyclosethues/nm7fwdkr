@@ -1,6 +1,6 @@
 // STOCKSHELF: start-up, sign-in, the tab bar and moving between screens.
 import { h, put, add, clear, icon, toast, dialog } from './ui.js';
-import { call, me, cachedMe, catalog, queue, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded, onSignIn } from './api.js';
+import { call, me, cachedMe, catalog, queue, live, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded, onSignIn } from './api.js';
 import { S, can, go } from './state.js';
 import { listenForWedge } from './scanner.js';
 import { renderScan, stopCamera } from './screens/scan.js';
@@ -29,6 +29,7 @@ onSignIn(() => {
 
 function showSignIn(message) {
   onSignInScreen = true;
+  live.stop();
   stopCamera();
   if (cleanup) { cleanup(); cleanup = null; }
   const btn = h('div', { class: 'gbtn' });
@@ -76,14 +77,19 @@ async function start() {
   if (!catalog.data) {
     put(document.getElementById('view'), h('div', { class: 'loading' }, h('p', null, 'Loading products…')));
   }
+  const drawnFromSaved = !!catalog.data && !!document.querySelector('#view > *:not(.loading)');
   try {
     await catalog.refresh();
-    route();
+    // Scan and the exhibition sale look codes up when they are scanned, so they need not be drawn again
+    // (drawing them again would switch the camera off and on). Other screens are drawn with the fresh list.
+    const screen = (location.hash.slice(1) || '').split('/')[0];
+    if (!(drawnFromSaved && (screen === 'scan' || screen === 'sell'))) route();
   } catch (e) {
     if (e instanceof SignInNeeded) { showSignIn(e.message); return; }
     toast('Could not load the product list: ' + e.message, 'error');
   }
   queue.run();
+  live.start(); // numbers changed on other phones show here within seconds
 }
 
 /* ------------------------------------------------------------------ the frame around every screen */

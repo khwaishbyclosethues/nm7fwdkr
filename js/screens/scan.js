@@ -47,6 +47,24 @@ export function renderScan(view, opts = {}) {
   }
   if (st.toLocation === st.location) st.toLocation = S.me.locations.find((l) => l !== st.location);
   const count = recall('count', { location: st.location, lines: {} });
+  let dead = false;
+  // STOCKSHELF open in a second browser tab on this phone: when the list or count changes there, show it here too,
+  // so this tab never writes back an older list.
+  const onStorage = (e) => {
+    if (dead || !e.key) return;
+    if (e.key === 'ss_' + listKey) {
+      const fresh = recall(listKey, {});
+      list.lines = fresh.lines || [];
+      list.last = fresh.last || '';
+      drawMiddle();
+    } else if (e.key === 'ss_count') {
+      const fresh = recall('count', { location: count.location, lines: {} });
+      count.location = fresh.location || count.location;
+      count.lines = fresh.lines || {};
+      drawMiddle();
+    }
+  };
+  window.addEventListener('storage', onStorage);
 
   function keep() {
     remember('scan', { action: st.action, location: st.location, toLocation: st.toLocation, mode: st.mode, source: st.source });
@@ -201,9 +219,12 @@ export function renderScan(view, opts = {}) {
     camMsg.textContent = 'Starting camera…';
     camMsg.hidden = false;
     try {
-      cam = cam || new CameraScanner(video, (code, how) => onCode(code, how));
+      cam = cam || new CameraScanner(video, onCode);
+      // The camera is kept between visits to Scan: it must send its codes to this screen, not to one drawn earlier.
+      cam.onCode = (code, how) => onCode(code, how);
       cam.video = video;
       await cam.start();
+      if (dead) return;
       camMsg.hidden = true;
       put(camBtn, icon('close'), 'Stop camera');
       torchBtn.hidden = !cam.hasTorch;
@@ -234,6 +255,7 @@ export function renderScan(view, opts = {}) {
   /* ---------------------------------------------------------------- a code came in */
 
   function onCode(code, how) {
+    if (dead) return; // this screen was closed
     const s = catalog.find(code);
     if (!s) {
       beep(false);
@@ -334,14 +356,18 @@ export function renderScan(view, opts = {}) {
         drawMiddle();
       };
       const have = s && seeStock && st.action !== 'WRITE_OFF' ? s[lk] : null;
-      const short = a.dir < 0 || st.action === 'TRANSFER' ? have !== null && have !== undefined && have < line.qty : false;
+      const ns = s && seeStock && st.action !== 'WRITE_OFF' ? s.ns || 0 : 0;
+      // A piece not scanned yet can still go out: it is matched with Shopify's count. A move needs pieces in hand.
+      const short = a.dir < 0 ? have !== null && have !== undefined && have + ns < line.qty
+        : st.action === 'TRANSFER' ? have !== null && have !== undefined && have < line.qty : false;
       return h('div', { class: 'count-line scan-line' + (fresh ? ' fresh' : '') },
         s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '' }) : h('div', { class: 'thumb-empty' }),
         h('div', { class: 'grow' },
           h('div', { class: 'mono small' }, line.code, ' ', proofMark(line.how), fresh ? h('span', { class: 'just' }, 'just scanned') : null),
           h('div', { class: 'ellipsis' }, s ? designNo(d.no) + ' ' + (d.title || '') : 'This code is not in the product list any more'),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
-            have !== null && have !== undefined ? h('span', { class: short ? 'warnc' : '' }, ` · ${st.location} has ${have}`) : null)),
+            have !== null && have !== undefined ? h('span', { class: short ? 'warnc' : '' }, ` · ${st.location} has ${have}`) : null,
+            ns ? h('span', { class: 'notscanned' }, ` · ${ns} not scanned`) : null)),
         h('div', { class: 'line-ctl' },
           h('button', { class: 'btn icon-btn', 'aria-label': 'One less', onclick: () => step(-1) }, icon('minus')),
           h('span', { class: 'qty' }, line.qty),
@@ -464,6 +490,7 @@ export function renderScan(view, opts = {}) {
       const s = catalog.find(code);
       const line = count.lines[code];
       const was = s && seeStock ? s[lk] : null;
+      const ns = s && seeStock ? s.ns || 0 : 0;
       const step = (d) => {
         line.n = Math.max(0, line.n + d);
         line.how = 'manual';
@@ -476,7 +503,8 @@ export function renderScan(view, opts = {}) {
           h('div', { class: 'mono small' }, code, ' ', proofMark(line.how)),
           h('div', { class: 'ellipsis' }, s ? designNo(s.design.no) + ' ' + s.design.title : '?'),
           h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
-            was !== null && was !== undefined ? h('span', { class: line.n === was ? 'ok' : 'warnc' }, ' · sheet says ' + was) : null)),
+            was !== null && was !== undefined ? h('span', { class: line.n === was ? 'ok' : 'warnc' }, ' · in hand ' + was) : null,
+            ns ? h('span', { class: 'notscanned' }, ' · ' + ns + ' not scanned') : null)),
         h('button', { class: 'btn icon-btn', 'aria-label': 'One less', onclick: () => step(-1) }, icon('minus')),
         h('span', { class: 'qty' }, line.n),
         h('button', { class: 'btn icon-btn', 'aria-label': 'One more', onclick: () => step(1) }, icon('plus')));
@@ -500,9 +528,12 @@ export function renderScan(view, opts = {}) {
     const scanned = new Set(codes);
     const designs = new Set(codes.map((c) => (catalog.find(c) || {}).productId).filter(Boolean));
     // Sizes not scanned that would become 0 with each choice (with stock numbers hidden, every size of the design).
-    const notScanned = (s) => !scanned.has(s.code) && s.onWebsite !== 0 && (!seeStock || s[lk] > 0);
+    // Shopify's pieces not scanned yet were put at CP Tank at the start, so a full count there clears them too.
+    const firstPlace = S.me.locations[0];
+    const left = (s) => s[lk] > 0 || (loc === firstPlace && s.ns > 0);
+    const notScanned = (s) => !scanned.has(s.code) && s.onWebsite !== 0 && (!seeStock || left(s));
     const sameDesigns = catalog.sizes.filter((s) => designs.has(s.productId) && notScanned(s));
-    const everything = seeStock ? catalog.sizes.filter((s) => !scanned.has(s.code) && s[lk] > 0) : [];
+    const everything = seeStock ? catalog.sizes.filter((s) => !scanned.has(s.code) && left(s)) : [];
     let pick = 'scanned';
     const choices = [
       ['scanned', 'Only the sizes I scanned', `${sizes(codes.length)} set to what you counted. Nothing else changes.`],
@@ -594,7 +625,7 @@ export function renderScan(view, opts = {}) {
   function recentItem(it) {
     const r = it.result;
     const webErr = r && r.moves && r.moves.find((m) => String(m.website).startsWith('error'));
-    const found = r && r.moves && r.moves.length > 1 && r.moves[0].action === 'RECEIVE' && !r.forOrders;
+    const found = r && r.moves && r.moves.length > 1 && r.moves[0].action === 'RECEIVE' && !r.forOrders && !r.shopifyHad;
     const undoBtn = canUndo(it) ? h('button', { class: 'btn small', title: 'Undo this change' }, icon('undo'), 'Undo') : null;
     if (undoBtn) undoBtn.addEventListener('click', () => undoItem(it, undoBtn));
     return h('li', { class: 'recent-item st-' + it.status + (it.undone ? ' undone' : '') },
@@ -602,7 +633,9 @@ export function renderScan(view, opts = {}) {
       h('div', { class: 'grow' },
         h('div', null, h('b', null, it.label.text), ' ', h('span', { class: 'mono small' }, it.label.code), it.undone ? h('span', { class: 'small muted' }, ' · undone') : null),
         h('div', { class: 'small muted ellipsis' }, [it.label.title, it.label.colour, it.label.size].filter(Boolean).join(' · ')),
-        r && r.total !== null && r.total !== undefined ? h('div', { class: 'small' }, `Now: CP Tank ${r.cp} · Kolkata ${r.kol}`, r.damaged ? ` · damaged ${r.damaged}` : '') : null,
+        r && r.total !== null && r.total !== undefined ? h('div', { class: 'small' }, `Now in hand: CP Tank ${r.cp} · Kolkata ${r.kol}`, r.damaged ? ` · damaged ${r.damaged}` : '',
+          r.ns ? h('span', { class: 'notscanned' }, ` · ${r.ns} not scanned`) : null) : null,
+        r && r.shopifyHad && r.total !== null && r.total !== undefined ? h('div', { class: 'small ok' }, `First scan of this size: matched with Shopify's ${r.shopifyHad}.`) : null,
         found ? h('div', { class: 'small warnc' }, 'The sheet had fewer, so a found piece was added first.') : null,
         r && r.forOrders ? h('div', { class: 'small ok' }, r.forOrders.map((o) => `${o.n} went to online order ${o.order} (it was waiting)`).join(' · '), '. Pack it in Orders.') : null,
         r && r.keptForOrders ? h('div', { class: 'small muted' }, `${r.keptForOrders} on the shelf is kept for online orders not packed yet, so it is not in the count.`) : null,
@@ -630,9 +663,11 @@ export function renderScan(view, opts = {}) {
   queue.run();
 
   return () => {
+    dead = true;
     document.removeEventListener('visibilitychange', onVisible);
+    window.removeEventListener('storage', onStorage);
     queue.listeners.delete(onQueue);
-    S.codeHandler = null;
+    if (S.codeHandler === onCode) S.codeHandler = null;
     stopCamera();
   };
 }

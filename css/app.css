@@ -563,3 +563,9 @@ a.day-line:hover { background: #fffaf7; }
 .sb-from-title { font-weight: bold; font-size: 10pt; margin-bottom: 1mm; }
 .sb-from-addr { white-space: pre-line; }
 .sb-pins { max-height: 12rem; overflow: auto; overflow-wrap: anywhere; }
+
+/* Shopify's pieces that nobody has scanned yet: shown apart from what is in hand */
+.notscanned { color: var(--other); }
+td.notscanned { font-weight: 600; }
+/* Find shows every design on one page: tiles out of sight are not drawn until they scroll near */
+.design-grid .dtile { content-visibility: auto; contain-intrinsic-size: auto 300px; }

@@ -12,7 +12,7 @@ export function renderFind(view, productId) {
   const input = h('input', { class: 'input search', type: 'search', placeholder: 'Design no., name, code or colour', value: st.q,
     'aria-label': 'Search', oninput: debounce((e) => { st.q = e.target.value; remember('find', st); draw(); }, 150) });
   const filters = [['all', 'All'], ['ready', 'Ready to ship'], ['pre', 'Pre-order']];
-  if (can('stock:view')) filters.push(['instock', 'In stock'], ['unchecked', 'Not scanned yet']);
+  if (can('stock:view')) filters.push(['instock', 'In hand'], ['unchecked', 'Not scanned yet']);
   const chipRow = h('div', { class: 'chips' });
   const grid = h('div', { class: 'design-grid' });
   const count = h('p', { class: 'muted small' });
@@ -27,14 +27,22 @@ export function renderFind(view, productId) {
     if (st.filter === 'ready') return d.type !== 'Pre-order';
     if (st.filter === 'pre') return d.type === 'Pre-order';
     if (st.filter === 'instock') return d.sizes.some((s) => s.total > 0);
-    if (st.filter === 'unchecked') return d.sizes.some((s) => s.total > 0 && s.proof === 'imported');
+    if (st.filter === 'unchecked') return d.sizes.some((s) => s.ns > 0);
     return true;
   }
 
-  function draw() {
-    const found = catalog.search(st.q, 2000).filter(keep);
-    count.textContent = found.length + (found.length === 1 ? ' design' : ' designs') + (found.length > 120 ? ' (first 120 shown)' : '');
-    put(grid, found.slice(0, 120).map(designTile));
+  function draw(live) {
+    // Every design on one page. Photos load as they scroll into sight.
+    const found = catalog.search(st.q, 100000).filter(keep);
+    count.textContent = found.length + (found.length === 1 ? ' design' : ' designs');
+    const tiles = found.map(designTile);
+    const old = [...grid.children];
+    // New numbers from another phone: change the tiles in place, so the page does not jump while scrolling.
+    if (live === true && old.length === tiles.length && old.every((e, i) => e.getAttribute('href') === tiles[i].getAttribute('href'))) {
+      old.forEach((e, i) => { if (e.innerHTML !== tiles[i].innerHTML) e.replaceChildren(...tiles[i].childNodes); });
+      return;
+    }
+    put(grid, tiles);
   }
 
   drawChips();
@@ -44,24 +52,42 @@ export function renderFind(view, productId) {
     if (s) go('find/' + s.productId); else toast('No size has the code ' + code, 'error');
   };
   if (matchMedia('(min-width: 900px)').matches) input.focus();
-  return () => { S.codeHandler = null; };
+  // Numbers changed by a scan on any phone show here within seconds.
+  const onCat = () => draw(true);
+  catalog.listeners.add(onCat);
+  return () => { S.codeHandler = null; catalog.listeners.delete(onCat); };
 }
 
 function designTile(d) {
   const total = can('stock:view') ? d.sizes.reduce((t, s) => t + (s.total || 0), 0) : null;
+  const ns = can('stock:view') ? d.sizes.reduce((t, s) => t + (s.ns || 0), 0) : 0;
   return h('a', { class: 'dtile', href: '#find/' + d.productId },
     h('div', { class: 'dtile-img' }, d.image ? h('img', { src: shopifyImg(d.image, 300), alt: '', loading: 'lazy' }) : icon('tag')),
     h('div', { class: 'dtile-body' },
       h('div', { class: 'row between' }, h('span', { class: 'dno' }, designNo(d.no)), typeBadge(d.type)),
       h('div', { class: 'dtile-title' }, d.title),
-      h('div', { class: 'small muted' }, d.sizes.length + ' sizes', total !== null ? ' · ' + total + ' in hand' : '')));
+      h('div', { class: 'small muted' }, d.sizes.length + ' sizes', total !== null ? ' · ' + total + ' in hand' : ''),
+      ns ? h('div', { class: 'small notscanned' }, ns + ' not scanned yet') : null));
 }
 
 function renderDesign(view, productId) {
+  drawDesign(view, productId);
+  window.scrollTo(0, 0);
+  S.codeHandler = (code) => {
+    const s = catalog.find(code);
+    if (s) go('find/' + s.productId); else toast('No size has the code ' + code, 'error');
+  };
+  // Numbers changed by a scan on any phone show here within seconds (not while a change box is open on top).
+  const onCat = () => { if (!document.querySelector('.modal-wrap')) drawDesign(view, productId); };
+  catalog.listeners.add(onCat);
+  return () => { S.codeHandler = null; catalog.listeners.delete(onCat); };
+}
+
+function drawDesign(view, productId) {
   const d = catalog.designs.get(String(productId));
   if (!d) {
     put(view, h('div', { class: 'card' }, h('p', null, 'This design is not in the product list.'), h('a', { href: '#find', class: 'btn' }, 'Back')));
-    return null;
+    return;
   }
   const seeStock = can('stock:view');
   const byColour = new Map();
@@ -74,6 +100,7 @@ function renderDesign(view, productId) {
   const rank = (z) => (order.indexOf(z) < 0 ? 99 : order.indexOf(z));
   const prices = d.sizes.map((s) => s.price).filter((p) => p !== null);
   const anyDamaged = seeStock && d.sizes.some((s) => s.damaged > 0);
+  const anyNotScanned = seeStock && d.sizes.some((s) => s.ns > 0);
   const lo = Math.min(...prices);
   const hi = Math.max(...prices);
 
@@ -85,7 +112,8 @@ function renderDesign(view, productId) {
     colour ? h('h3', null, colour) : null,
     h('div', { class: 'table-wrap' }, h('table', { class: 'table sizes' },
       h('thead', null, h('tr', null, h('th', null, 'Size'), h('th', null, 'Code'), h('th', { class: 'num' }, 'Price'),
-        seeStock ? [h('th', { class: 'num' }, 'CP Tank'), h('th', { class: 'num' }, 'Kolkata'), h('th', { class: 'num' }, 'Total'),
+        seeStock ? [h('th', { class: 'num' }, 'CP Tank'), h('th', { class: 'num' }, 'Kolkata'), h('th', { class: 'num', title: 'Pieces in hand: scanned, counted or changed by hand' }, 'In hand'),
+          anyNotScanned ? h('th', { class: 'num', title: 'Shopify has these, but nobody has scanned them yet' }, 'Not scanned') : null,
           anyDamaged ? h('th', { class: 'num' }, 'Damaged') : null, h('th', null, '')] : null,
         can('history') || HAND.some(canMove) ? h('th', null, '') : null)),
       h('tbody', null, sizes.sort((a, b) => rank(a.size) - rank(b.size)).map((s) => h('tr', { class: s.onWebsite === 0 ? 'muted' : '' },
@@ -93,10 +121,11 @@ function renderDesign(view, productId) {
         h('td', { class: 'mono' }, s.code, s.onWebsite === 0 ? h('div', { class: 'small' }, 'not on website') : null),
         h('td', { class: 'num' }, money(s.price)),
         seeStock ? [h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
+          anyNotScanned ? h('td', { class: 'num notscanned' }, s.ns || '') : null,
           anyDamaged ? h('td', { class: 'num warnc' }, s.damaged || '') : null,
           h('td', null, proofMark(s.proof), s.placeholder > 0 ? h('span', { class: 'small muted', title: 'Kept on the website so customers can still order' }, ' +' + s.placeholder + ' on website') : null)] : null,
         can('history') || HAND.some(canMove) ? h('td', null, h('div', { class: 'row gap nowrap' },
-          HAND.some(canMove) ? h('button', { class: 'btn small', onclick: () => changeBySize(s, () => renderDesign(view, productId)) }, 'Change') : null,
+          HAND.some(canMove) ? h('button', { class: 'btn small', onclick: () => changeBySize(s, () => drawDesign(view, productId)) }, 'Change') : null,
           can('history') ? h('button', { class: 'btn small', onclick: () => showHistory(s.code) }, 'History') : null)) : null)))))));
 
   put(view, 
@@ -111,21 +140,17 @@ function renderDesign(view, productId) {
         typeBox,
         can('labels') ? h('div', { class: 'row gap wrap' },
           h('button', { class: 'btn', onclick: () => { addToLabels(d.sizes.filter((s) => s.onWebsite !== 0), 1); toast('Added 1 sticker per size to the sticker list.', 'ok'); } }, icon('print'), '1 sticker per size'),
-          seeStock ? h('button', { class: 'btn', onclick: () => {
-            const list = d.sizes.filter((s) => s.total > 0);
-            if (!list.length) { toast('No pieces in hand for this design.', 'error'); return; }
+          seeStock ? h('button', { class: 'btn', title: 'One sticker for each piece in hand and each piece not scanned yet', onclick: () => {
+            const list = d.sizes.filter((s) => s.total + (s.ns || 0) > 0);
+            if (!list.length) { toast('No pieces for this design.', 'error'); return; }
             addToLabels(list, 'stock');
-            toast('Added one sticker per piece in hand.', 'ok');
-          } }, icon('print'), 'Sticker per piece in hand') : null,
+            toast('Added one sticker per piece (in hand and not scanned yet).', 'ok');
+          } }, icon('print'), 'Sticker per piece') : null,
           h('a', { class: 'btn', href: '#stickers' }, 'Open sticker list')) : null,
-        seeStock ? h('p', { class: 'small muted legend' }, proofMark('scan', true), proofMark('typed', true), proofMark('manual', true), proofMark('imported', true)) : null)),
+        seeStock ? h('p', { class: 'small muted legend' }, proofMark('scan', true), proofMark('typed', true), proofMark('manual', true), proofMark('imported', true)) : null,
+        anyNotScanned ? h('p', { class: 'small muted' }, 'In hand counts only pieces that were scanned, counted or changed by hand. ',
+          h('b', null, 'Not scanned'), ' is what Shopify has that nobody has scanned yet: scan a piece in (Received or a stock count) and it moves to In hand.') : null)),
     tables);
-  S.codeHandler = (code) => {
-    const s = catalog.find(code);
-    if (s) go('find/' + s.productId); else toast('No size has the code ' + code, 'error');
-  };
-  window.scrollTo(0, 0);
-  return () => { S.codeHandler = null; };
 }
 
 // What can be changed by hand from Find, without scanning (a stock count is done by scanning, in Scan).
@@ -201,7 +226,7 @@ async function setType(d, type, view) {
     const res = await call('setDesignType', { productId: d.productId, type });
     toast('Saved.' + (res.website && res.website.length ? ' Website: ' + res.website.join(', ') : ''), 'ok');
     await catalog.refresh();
-    renderDesign(view, d.productId);
+    drawDesign(view, d.productId);
   } catch (e) {
     toast(e.message, 'error');
   }

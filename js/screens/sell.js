@@ -208,7 +208,9 @@ export function renderSell(view) {
         const s = catalog.find(l.code);
         if (s && s[st.place === 'Kolkata' ? 'kol' : 'cp'] !== null && s.total !== null) {
           const k = st.place === 'Kolkata' ? 'kol' : 'cp';
-          catalog.update({ code: l.code, [k]: Math.max(0, s[k] - l.qty), total: Math.max(0, s.total - l.qty) });
+          // A piece nobody had scanned is matched with Shopify's count (as the sheet does).
+          const took = Math.min(s[k], l.qty);
+          catalog.update({ code: l.code, [k]: s[k] - took, total: Math.max(0, s.total - took), ns: Math.max(0, (s.ns || 0) - (l.qty - took)) });
         }
       });
       clearBill();

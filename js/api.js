@@ -195,12 +195,15 @@ export function barcodeText(code) {
   return String(code).slice(codePrefix(code).length);
 }
 
+const STOCK_KEYS = ['cp', 'kol', 'total', 'placeholder', 'proof', 'damaged', 'ns', 'lastUpdated'];
+
 export const catalog = {
   data: null,
   byCode: new Map(),
   sizes: [],
   designs: new Map(),
   at: '',
+  v: 0, // the number of the latest change this list has (see live below)
   listeners: new Set(),
 
   loadSaved() {
@@ -218,11 +221,14 @@ export const catalog = {
   set(data, store) {
     this.data = data;
     this.at = data.at;
+    this.v = Number(data.v) || 0;
     const cols = data.cols;
+    // A photo kept in full (not on the usual Shopify path) is used as it is.
+    const photo = (x) => (!x ? '' : /^https?:\/\//.test(x) ? x : data.imgPrefix + x);
     this.designs = new Map();
     for (const [pid, d] of Object.entries(data.designs)) {
       this.designs.set(pid, {
-        productId: pid, no: d[0], title: d[1], type: d[2], image: d[3] ? data.imgPrefix + d[3] : '',
+        productId: pid, no: d[0], title: d[1], type: d[2], image: photo(d[3]),
         url: d[4] ? data.urlPrefix + d[4] : '', sizes: [],
       });
     }
@@ -232,7 +238,8 @@ export const catalog = {
       cols.forEach((c, i) => { s[c] = row[i]; });
       const d = this.designs.get(s.productId);
       s.design = d;
-      s.image = s.image ? data.imgPrefix + s.image : (d ? d.image : '');
+      s.image = s.image ? photo(s.image) : (d ? d.image : '');
+      if (s.ns === undefined) s.ns = 0; // a list from before "not scanned" was counted apart
       if (d) d.sizes.push(s);
       this.byCode.set(String(s.code).toUpperCase(), s);
       return s;
@@ -254,17 +261,33 @@ export const catalog = {
   },
 
   /** Puts the numbers a stock change sent back onto the saved list. */
-  update(res) {
+  update(res, quiet) {
     const s = this.find(res.code);
     if (!s) return;
-    for (const k of ['cp', 'kol', 'total', 'placeholder', 'proof', 'damaged']) {
+    for (const k of STOCK_KEYS) {
       if (res[k] !== undefined && (res[k] !== null || s[k] === null)) s[k] = res[k];
     }
     const i = this.data.cols.indexOf('code');
     const row = this.data.rows.find((r) => r[i] === s.code);
-    if (row) this.data.cols.forEach((c, j) => { if (['cp', 'kol', 'total', 'placeholder', 'proof', 'damaged'].includes(c)) row[j] = s[c]; });
+    if (row) this.data.cols.forEach((c, j) => { if (STOCK_KEYS.includes(c)) row[j] = s[c]; });
+    if (quiet) return;
     if (token) save(KEYS.catalog, { email: token.email, data: this.data });
     this.listeners.forEach((f) => f());
+  },
+
+  /** The numbers of the sizes another phone changed (from live.check). */
+  apply(res) {
+    const codes = Object.keys(res.codes || {});
+    codes.forEach((code) => {
+      const vals = res.codes[code];
+      const one = { code };
+      res.cols.forEach((c, k) => { one[c] = vals[k]; });
+      this.update(one, true);
+    });
+    this.v = Number(res.v) || this.v;
+    this.data.v = this.v;
+    if (token) save(KEYS.catalog, { email: token.email, data: this.data });
+    if (codes.length) this.listeners.forEach((f) => f());
   },
 
   /** Designs matching a search: design number, code, name or colour. */
@@ -310,7 +333,9 @@ export const queue = {
     this.items.unshift(item);
     this.trim();
     this.changed();
-    this.run();
+    // Sent a moment later, so the pieces of a list saved together go to the sheet in one call.
+    clearTimeout(this.kick);
+    this.kick = setTimeout(() => this.run(), 0);
     return item;
   },
 
@@ -350,6 +375,7 @@ export const queue = {
     item.error = '';
     catalog.update(res);
     this.listeners.forEach((f) => f(item));
+    live.soon(); // reports on this phone show the change straight away too
   },
 
   fail(item, e) {
@@ -442,3 +468,62 @@ export const queue = {
 };
 
 window.addEventListener('online', () => queue.run());
+
+/* ------------------------------------------------------------------ live numbers on every phone */
+
+// While STOCKSHELF is open, the phone asks every LIVE_MS whether anything changed in the sheet (a cheap call), and
+// gets the stock numbers of the sizes another phone changed. Screens that show numbers redraw, and open reports
+// load again (the 'ss-changed' event). Nothing is asked while the phone is locked or STOCKSHELF is in the background.
+const LIVE_MS = 20000;
+
+export const live = {
+  timer: null,
+  busy: false,
+  on: false,
+
+  start() {
+    this.on = true;
+    this.later(LIVE_MS);
+  },
+
+  stop() {
+    this.on = false;
+    clearTimeout(this.timer);
+  },
+
+  later(ms) {
+    clearTimeout(this.timer);
+    if (this.on) this.timer = setTimeout(() => this.check(), ms);
+  },
+
+  /** Soon after this phone's own change reached the sheet. */
+  soon() {
+    this.later(1500);
+  },
+
+  async check() {
+    if (!this.on) return;
+    if (document.hidden || !catalog.data || !signedInNow()) { this.later(LIVE_MS); return; }
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      const res = await call('pulse', { since: catalog.v });
+      if (res.full) {
+        await catalog.refresh();
+        window.dispatchEvent(new CustomEvent('ss-changed'));
+      } else if (res.changed) {
+        catalog.apply(res);
+        window.dispatchEvent(new CustomEvent('ss-changed'));
+      } else if (res.v) {
+        catalog.v = Math.max(catalog.v, Number(res.v) || 0);
+      }
+    } catch (e) {
+      if (e instanceof SignInNeeded) { this.busy = false; this.stop(); return; }
+      // No signal or STOCKSHELF busy: ask again next time.
+    }
+    this.busy = false;
+    this.later(LIVE_MS);
+  },
+};
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && live.on) live.later(300); });

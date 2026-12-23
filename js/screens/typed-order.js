@@ -87,6 +87,8 @@ export function renderNewOrder(view, onSaved) {
         const s = catalog.find(l.code);
         const d = (s && s.design) || {};
         const have = seeStock && s ? (l.place === 'Kolkata' ? s.kol : s.cp) : null;
+        // Shopify's pieces nobody has scanned yet (they were put at CP Tank at the start): the order takes them.
+        const fromShopify = unscannedAt(s, l.place);
         const setQty = (n) => { l.qty = Math.max(1, Math.min(50, n)); keep(); drawLines(); };
         return h('li', { class: 'bill-line' },
           s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '', loading: 'lazy' }) : h('div', { class: 'thumb-empty' }),
@@ -100,8 +102,9 @@ export function renderNewOrder(view, onSaved) {
                 h('button', { class: 'btn small', 'aria-label': 'One more', onclick: () => setQty(l.qty + 1) }, '+')),
               seg(S.me.locations, l.place, (v) => { l.place = v; keep(); drawLines(); },
                 S.me.locations.map((p) => (seeStock && s ? p + ' (' + (p === 'Kolkata' ? s.kol : s.cp) + ')' : p)))),
-            have !== null && have < l.qty ? h('div', { class: 'small warnc' }, icon('warn'), ' ', l.place, ' has ', have, ': ', l.qty - have,
-              ' will be "not in hand" until it arrives') : null),
+            have !== null && fromShopify > 0 ? h('div', { class: 'small notscanned' }, fromShopify, ' more not scanned yet (Shopify\'s number): scan the piece when you pack it.') : null,
+            have !== null && have + fromShopify < l.qty ? h('div', { class: 'small warnc' }, icon('warn'), ' ', l.place, ' has ', have + fromShopify, ': ',
+              l.qty - have - fromShopify, ' will be "not in hand" until it arrives') : null),
           h('button', { class: 'btn ghost icon-btn', title: 'Take off the order', 'aria-label': 'Take off the order',
             onclick: () => { st.lines.splice(i, 1); keep(); drawLines(); } }, icon('close')));
       })) : h('p', { class: 'muted' }, 'Scan the stickers, type the codes, or find the designs on the left.'));
@@ -149,7 +152,8 @@ export function renderNewOrder(view, onSaved) {
         const k = l.place === 'Kolkata' ? 'kol' : 'cp';
         if (s && s[k] !== null && s.total !== null) {
           const took = Math.min(s[k], l.qty);
-          catalog.update({ code: l.code, [k]: s[k] - took, total: s.total - took });
+          const fromShopify = Math.min(unscannedAt(s, l.place), l.qty - took);
+          catalog.update({ code: l.code, [k]: s[k] - took, total: s.total - took, ns: Math.max(0, (s.ns || 0) - fromShopify) });
         }
       });
       remember('typedOrder', null);
@@ -165,4 +169,9 @@ export function renderNewOrder(view, onSaved) {
   drawLines();
   drawPay();
   return () => { S.codeHandler = null; };
+}
+
+/** Pieces of a size nobody has scanned yet that the sheet still counts at a place (Shopify's number from the start, at CP Tank). */
+function unscannedAt(s, place) {
+  return s && s.proof === 'imported' && place === S.me.locations[0] ? s.ns || 0 : 0;
 }

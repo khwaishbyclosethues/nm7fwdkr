@@ -88,7 +88,7 @@ export const PROOF = {
   scan: { label: 'Scanned', hint: 'Last change was a barcode scan: proof the piece is here.' },
   typed: { label: 'Typed code', hint: 'Code was typed in by hand, not scanned.' },
   manual: { label: 'Hand change', hint: 'Number was set by hand, without scanning.' },
-  imported: { label: 'From website', hint: 'Starting number copied from the website. Not checked yet.' },
+  imported: { label: 'Not scanned', hint: 'Only the number Shopify had at the start: nobody has scanned this size yet. Not counted in hand.' },
 };
 
 export function proofMark(proof, withLabel) {

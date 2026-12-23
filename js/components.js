@@ -20,6 +20,8 @@ export function stockLine(s) {
     h('span', null, 'CP Tank ', h('b', null, s.cp)),
     h('span', null, 'Kolkata ', h('b', null, s.kol)),
     h('span', { class: 'stock-total' }, 'Total ', h('b', null, s.total), ' ', proofMark(s.proof)),
+    s.ns > 0 ? h('span', { class: 'notscanned small', title: 'Shopify has these, but nobody has scanned them yet. They are not counted in hand.' },
+      s.ns + ' not scanned') : null,
     s.placeholder > 0 ? h('span', { class: 'muted small', title: 'Kept on the website so customers can still order' },
       '+' + s.placeholder + ' kept on website') : null,
     s.damaged > 0 ? h('span', { class: 'warnc small', title: 'Damaged pieces kept aside: not on the shelf or the website' },

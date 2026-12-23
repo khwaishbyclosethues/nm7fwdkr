@@ -1,7 +1,8 @@
 // Reading barcodes: the phone camera, and USB or Bluetooth scanners (they type the code fast and press Enter).
 
-const SAME_CODE_GAP = 1200; // ms a code must be out of the box before the same code counts again
-const AFTER_SCAN_PAUSE = 900; // ms after any accepted scan before the next one
+const SAME_CODE_GAP = 1000; // ms a code must be out of the box before the same code counts again
+const AFTER_SCAN_PAUSE = 600; // ms after any accepted scan before the next one
+const READ_GAP = 35; // ms between one picture read and the next (the camera gives a new picture every 33 ms)
 const STEADY_READS = 2; // a sticker counts once it is read this many times in a row (not while the camera sweeps past)
 const STEADY_TIME = 700; // ms: reads further apart than this do not count as in a row
 
@@ -45,17 +46,38 @@ export class CameraScanner {
     this.canvas = document.createElement('canvas');
     this.busy = false;
     this.steady = null; // { code, n, at }: the sticker nearest the middle and how many reads in a row
+    this.gen = 0; // each start gets a new number, so a read loop from before a stop never keeps running
+    this.starting = null;
   }
 
+  /** Starts the camera, or, when it is already on, shows its picture in this.video. */
   async start() {
+    if (this.stream) {
+      if (this.video.srcObject !== this.stream) {
+        this.video.srcObject = this.stream;
+        await this.video.play().catch(() => {});
+      }
+      return;
+    }
+    if (!this.starting) {
+      const p = this.open().finally(() => { if (this.starting === p) this.starting = null; });
+      this.starting = p;
+    }
+    return this.starting;
+  }
+
+  async open() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('This browser cannot use the camera. Open STOCKSHELF in Chrome or Safari (the page must be https).');
     }
+    const g = this.gen;
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: false,
         video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } },
       });
+      if (g !== this.gen) { stream.getTracks().forEach((t) => t.stop()); return; } // switched off while it was starting
+      this.stream = stream;
     } catch (e) {
       if (e.name === 'NotAllowedError') throw new Error('Camera permission was refused. Allow the camera for this site in the browser settings, then try again.');
       if (e.name === 'NotFoundError') throw new Error('No camera was found on this device.');
@@ -65,6 +87,7 @@ export class CameraScanner {
     this.video.muted = true;
     this.video.srcObject = this.stream;
     await this.video.play();
+    if (g !== this.gen) return; // switched off while starting
     const track = this.stream.getVideoTracks()[0];
     try {
       const caps = track.getCapabilities ? track.getCapabilities() : {};
@@ -73,7 +96,9 @@ export class CameraScanner {
     } catch (e) { /* optional */ }
     this.detector = await nativeDetector();
     if (!this.detector) await zxingReader();
-    this.loop();
+    if (g !== this.gen || !this.stream) return; // switched off while starting
+    this.gen += 1;
+    this.loop(this.gen);
   }
 
   async torch(on) {
@@ -83,6 +108,8 @@ export class CameraScanner {
   }
 
   stop() {
+    this.gen += 1;
+    this.starting = null;
     clearTimeout(this.timer);
     this.timer = null;
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
@@ -94,19 +121,20 @@ export class CameraScanner {
     return !!this.stream;
   }
 
-  loop() {
-    if (!this.stream) return;
+  loop(gen) {
+    if (!this.stream || gen !== this.gen) return;
     this.timer = setTimeout(async () => {
+      if (gen !== this.gen) return;
       if (!this.busy && this.video.readyState >= 2) {
         this.busy = true;
         try {
           const codes = await this.read();
-          this.seen(codes);
+          if (gen === this.gen) this.seen(codes);
         } catch (e) { /* a frame that cannot be read is skipped */ }
         this.busy = false;
       }
-      this.loop();
-    }, this.detector ? 90 : 140);
+      this.loop(gen);
+    }, READ_GAP);
   }
 
   /**
@@ -152,6 +180,7 @@ export class CameraScanner {
       ctx.drawImage(v, cx0, cy0, cx1 - cx0, cy1 - cy0, 0, 0, this.canvas.width, this.canvas.height);
       const img = ctx.getImageData(0, 0, this.canvas.width, this.canvas.height);
       const m = await zxingReader();
+      // The careful way on every picture: the quick way can miss a second sticker in the box.
       const out = await m.readBarcodes(img, { formats: ['Code128'], tryHarder: true, maxNumberOfSymbols: 4 });
       for (const r of out) {
         if (!r.isValid) continue;

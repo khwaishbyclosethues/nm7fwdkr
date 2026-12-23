@@ -10,11 +10,11 @@ import { field, seg } from './scan.js';
 function loadList() { return recall('labels', { list: [] }); }
 function saveList(st) { remember('labels', st); }
 
-/** Adds sizes to the sticker list: a number of copies each, or 'stock' for one per piece in hand. */
+/** Adds sizes to the sticker list: a number of copies each, or 'stock' for one per piece (in hand and not scanned yet). */
 export function addToLabels(sizes, copies) {
   const st = loadList();
   for (const s of sizes) {
-    const n = copies === 'stock' ? Math.max(0, s.total || 0) : Number(copies) || 1;
+    const n = copies === 'stock' ? Math.max(0, (s.total || 0) + (s.ns || 0)) : Number(copies) || 1;
     if (!n) continue;
     const line = st.list.find((l) => l.code === s.code);
     if (line) line.copies += n; else st.list.push({ code: s.code, copies: n });
@@ -75,11 +75,11 @@ export function renderLabels(view) {
     const body = h('div', null,
       h('div', { class: 'row gap wrap' },
         h('button', { class: 'btn small', onclick: () => set(() => 1) }, '1 each'),
-        seeStock ? h('button', { class: 'btn small', onclick: () => set((s) => Math.max(0, s.total || 0)) }, 'One per piece in hand') : null,
+        seeStock ? h('button', { class: 'btn small', title: 'In hand and not scanned yet', onclick: () => set((s) => Math.max(0, (s.total || 0) + (s.ns || 0))) }, 'One per piece') : null,
         h('button', { class: 'btn small', onclick: () => set(() => 0) }, 'None')),
       h('table', { class: 'table' }, h('tbody', null, inputs.map(({ s, inp }) => h('tr', null,
         h('td', { class: 'mono' }, s.code), h('td', null, [s.colour, s.size].filter(Boolean).join(' · ')),
-        seeStock ? h('td', { class: 'small muted' }, s.total + ' in hand') : null,
+        seeStock ? h('td', { class: 'small muted' }, s.total + ' in hand', s.ns ? ' · ' + s.ns + ' not scanned' : '') : null,
         h('td', null, inp))))));
     const ok = await dialog(designNo(d.no) + ' ' + d.title, body, [{ label: 'Add to list', value: true, kind: 'primary' }, { label: 'Cancel', value: false }]);
     if (!ok) return;

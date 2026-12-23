@@ -34,14 +34,14 @@ function todayReport(view) {
   add(view, out);
   let seq = 0;
 
-  async function load() {
+  async function load(quiet) {
     const mine = ++seq;
-    put(out, h('p', { class: 'muted' }, 'Loading…'));
+    if (quiet !== true) put(out, h('p', { class: 'muted' }, 'Loading…'));
     try {
       const d = await call('daySummary', { day: st.day });
       if (mine === seq) { st.day = d.day; draw(d); }
     } catch (e) {
-      if (mine === seq) put(out, h('p', { class: 'error' }, e.message), h('button', { class: 'btn', onclick: load }, 'Try again'));
+      if (mine === seq && quiet !== true) put(out, h('p', { class: 'error' }, e.message), h('button', { class: 'btn', onclick: load }, 'Try again'));
     }
   }
 
@@ -68,7 +68,7 @@ function todayReport(view) {
             h('button', { class: 'btn small', 'aria-label': 'Day before', onclick: () => { st.day = shiftDay(d.day, -1); load(); } }, icon('back')),
             h('input', { class: 'input date-in', type: 'date', value: d.day, max: d.today, 'aria-label': 'Day', onchange: (e) => { st.day = e.target.value; load(); } }),
             h('button', { class: 'btn small', 'aria-label': 'Next day', disabled: isToday, onclick: () => { st.day = shiftDay(d.day, 1); load(); } }, icon('back', 'flip')))),
-        isToday ? h('p', { class: 'small muted' }, fmt, '. Open this page again later for the latest numbers.') : null,
+        isToday ? h('p', { class: 'small muted' }, fmt, '. The numbers update by themselves when anyone scans or sells.') : null,
         h('div', { class: 'tiles' },
           tile('Pieces sold', pieces), tile('Website orders', s.website.orders), tile('WhatsApp / IG orders', s.typed.orders),
           tile('Exhibition taken in', money(ex ? ex.paid : 0)))),
@@ -113,7 +113,14 @@ function todayReport(view) {
   }
 
   load();
-  return null;
+  return liveReload(() => load(true));
+}
+
+/** Loads an open report again (without "Loading…") when a phone saves a change: see live in api.js. */
+function liveReload(fn) {
+  const on = () => fn();
+  window.addEventListener('ss-changed', on);
+  return () => window.removeEventListener('ss-changed', on);
 }
 
 /* ------------------------------------------------------------------ sales: what sold, best first */
@@ -156,10 +163,10 @@ function salesReport(view) {
   }
 
   let seq = 0;
-  async function load() {
+  async function load(quiet) {
     const [from, to] = range();
     const mine = ++seq;
-    put(out, h('p', { class: 'muted' }, 'Loading…'));
+    if (quiet !== true) put(out, h('p', { class: 'muted' }, 'Loading…'));
     try {
       const r = await call('summary', { from, to });
       if (mine !== seq) return;
@@ -171,7 +178,7 @@ function salesReport(view) {
       }
       draw(r);
     } catch (e) {
-      if (mine === seq) put(out, h('p', { class: 'error' }, e.message));
+      if (mine === seq && quiet !== true) put(out, h('p', { class: 'error' }, e.message));
     }
   }
 
@@ -257,7 +264,7 @@ function salesReport(view) {
 
   drawControls();
   load();
-  return null;
+  return liveReload(() => load(true));
 }
 
 /** A small table; the last `nums` columns hold numbers and sit to the right. */
@@ -313,9 +320,10 @@ function stockReport(view) {
       const d = s.design || {};
       if (st.type === 'ready' && d.type === 'Pre-order') return false;
       if (st.type === 'pre' && d.type !== 'Pre-order') return false;
-      const n = st.place === 'all' ? s.total : s[locKey(st.place)];
+      const n = st.place === 'all' ? s.total + (s.ns || 0) : s[locKey(st.place)];
       if (st.inStock && !(n > 0)) return false;
-      if (st.proof !== 'all' && (s.proof || 'none') !== st.proof) return false;
+      if (st.proof === 'imported') { if (!(s.ns > 0)) return false; } // sizes with pieces nobody has scanned yet
+      else if (st.proof !== 'all' && (s.proof || 'none') !== st.proof) return false;
       if (q && !(s.code.toLowerCase().includes(q) || String(d.title).toLowerCase().includes(q) || String(s.colour).toLowerCase().includes(q)
         || designNo(d.no).includes(q.replace(/^#?/, '#')))) return false;
       return true;
@@ -326,25 +334,29 @@ function stockReport(view) {
     const all = catalog.sizes;
     const sum = (f) => all.reduce((t, s) => t + (f(s) || 0), 0);
     const pieces = sum((s) => s.total);
-    const byProof = (p) => sum((s) => (s.proof === p ? s.total : 0));
+    const notScanned = sum((s) => s.ns);
+    // "Not scanned" are Shopify's pieces nobody has scanned yet: not in hand, shown apart.
+    const byProof = (p) => (p === 'imported' ? notScanned : sum((s) => (s.proof === p ? s.total : 0)));
     const scanned = byProof('scan');
-    const pct = pieces ? Math.round((scanned / pieces) * 100) : 0;
+    const everything = pieces + notScanned;
+    const pct = everything ? Math.round((scanned / everything) * 100) : 0;
     put(tiles, 
       tile('Pieces in hand', pieces),
+      notScanned ? tile('Not scanned yet', notScanned) : null,
       tile('CP Tank', sum((s) => s.cp)),
       tile('Kolkata', sum((s) => s.kol)),
-      tile('Sizes in stock', all.filter((s) => s.total > 0).length),
+      tile('Sizes in hand', all.filter((s) => s.total > 0).length),
       sum((s) => s.damaged) ? tile('Damaged, kept aside', sum((s) => s.damaged)) : null,
       h('div', { class: 'tile wide' },
         h('div', { class: 'tile-label' }, 'How sure: pieces by their last change'),
         h('div', { class: 'bar', role: 'img', 'aria-label': `${pct}% scanned` },
           ['scan', 'typed', 'manual', 'imported'].map((p) => {
             const n = byProof(p);
-            return n ? h('span', { class: 'bar-' + p, style: { width: (n / pieces) * 100 + '%' }, title: PROOF[p].label + ': ' + n }) : null;
+            return n ? h('span', { class: 'bar-' + p, style: { width: (n / everything) * 100 + '%' }, title: PROOF[p].label + ': ' + n }) : null;
           })),
         h('div', { class: 'legend small' }, ['scan', 'typed', 'manual', 'imported'].map((p) =>
           h('span', null, proofMark(p, true), ' ', byProof(p)))),
-        h('div', { class: 'small muted' }, pct + '% of pieces proven by a scan. "From website" pieces are the starting numbers, not checked yet.')));
+        h('div', { class: 'small muted' }, pct + '% of pieces proven by a scan. "Not scanned" pieces are Shopify\'s numbers from the start that nobody has scanned yet: they are not counted in hand.')));
     put(placeBox, h('h2', null, 'Where the pieces are'),
       pie({ label: 'Pieces by place', unit: sum((s) => s.damaged) ? 'in all' : 'pieces', parts: [
         { label: 'CP Tank', value: sum((s) => s.cp), color: PLACE_COLORS.cp },
@@ -361,7 +373,7 @@ function stockReport(view) {
         field('Type', seg(['all', 'ready', 'pre'], st.type, (v) => { st.type = v; save(); drawControls(); drawTable(); }, ['All', 'Ready', 'Pre-order'])),
         field('Place', seg(['all', 'CP Tank', 'Kolkata'], st.place, (v) => { st.place = v; save(); drawControls(); drawTable(); }, ['Both', 'CP Tank', 'Kolkata'])),
         field('Last change', seg(['all', 'scan', 'typed', 'manual', 'imported'], st.proof, (v) => { st.proof = v; save(); drawControls(); drawTable(); },
-          ['Any', 'Scanned', 'Typed', 'Hand', 'From website']))),
+          ['Any', 'Scanned', 'Typed', 'Hand', 'Not scanned']))),
       h('div', { class: 'row between wrap' },
         h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: st.inStock, onchange: (e) => { st.inStock = e.target.checked; save(); drawTable(); } }), ' Only sizes with pieces'),
         h('button', { class: 'btn small', onclick: exportCsv }, 'Download as spreadsheet (CSV)')));
@@ -372,11 +384,12 @@ function stockReport(view) {
   function drawTable() {
     const rows = filtered();
     const total = rows.reduce((t, s) => t + (s.total || 0), 0);
+    const ns = rows.reduce((t, s) => t + (s.ns || 0), 0);
     put(tableBox, 
-      h('p', { class: 'muted small' }, `${rows.length} sizes · ${total} pieces`),
+      h('p', { class: 'muted small' }, `${rows.length} sizes · ${total} pieces in hand`, ns ? ` · ${ns} not scanned yet` : ''),
       h('div', { class: 'table-wrap card flush' }, h('table', { class: 'table' },
-        h('thead', null, h('tr', null, ['Code', 'Design', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'Damaged', 'How sure', 'Last change']
-          .map((x, i) => h('th', { class: i >= 5 && i <= 9 ? 'num' : '' }, x)))),
+        h('thead', null, h('tr', null, ['Code', 'Design', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'In hand', 'Not scanned', 'Damaged', 'How sure', 'Last change']
+          .map((x, i) => h('th', { class: i >= 5 && i <= 10 ? 'num' : '' }, x)))),
         h('tbody', null, rows.slice(0, shown).map((s) => h('tr', null,
           h('td', { class: 'mono' }, h('a', { href: '#find/' + s.productId }, s.code)),
           h('td', null, designNo(s.design.no), ' ', h('span', { class: 'small' }, s.design.title)),
@@ -384,6 +397,7 @@ function stockReport(view) {
           h('td', { class: 'small' }, s.design.type),
           h('td', { class: 'num' }, money(s.price)),
           h('td', { class: 'num' }, s.cp), h('td', { class: 'num' }, s.kol), h('td', { class: 'num' }, h('b', null, s.total)),
+          h('td', { class: 'num notscanned' }, s.ns || ''),
           h('td', { class: 'num warnc' }, s.damaged || ''),
           h('td', null, proofMark(s.proof, true)),
           h('td', { class: 'small muted nowrap' }, String(s.lastUpdated || '').slice(0, 16))))))),
@@ -392,8 +406,8 @@ function stockReport(view) {
 
   function exportCsv() {
     const rows = filtered();
-    download('stockshelf-stock.csv', csv([['Code', 'Design No', 'Title', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'Total', 'Damaged', 'How sure', 'Last updated']]
-      .concat(rows.map((s) => [s.code, s.design.no, s.design.title, s.colour, s.size, s.design.type, s.price, s.cp, s.kol, s.total, s.damaged || 0,
+    download('stockshelf-stock.csv', csv([['Code', 'Design No', 'Title', 'Colour', 'Size', 'Type', 'Price', 'CP Tank', 'Kolkata', 'In hand', 'Not scanned', 'Damaged', 'How sure', 'Last updated']]
+      .concat(rows.map((s) => [s.code, s.design.no, s.design.title, s.colour, s.size, s.design.type, s.price, s.cp, s.kol, s.total, s.ns || 0, s.damaged || 0,
         PROOF[s.proof] ? PROOF[s.proof].label : '', s.lastUpdated]))));
   }
 
@@ -418,13 +432,13 @@ function changesReport(view) {
     h('button', { class: 'btn', onclick: load }, icon('sync'), 'Refresh'),
     h('button', { class: 'btn', onclick: exportCsv }, 'CSV'))), box);
 
-  async function load() {
-    put(box, h('p', { class: 'muted' }, 'Loading…'));
+  async function load(quiet) {
+    if (quiet !== true) put(box, h('p', { class: 'muted' }, 'Loading…'));
     try {
       st.rows = await call('history', { limit: 1000 });
       draw();
     } catch (e) {
-      put(box, h('p', { class: 'error' }, e.message));
+      if (quiet !== true) put(box, h('p', { class: 'error' }, e.message));
     }
   }
 
@@ -469,5 +483,5 @@ function changesReport(view) {
   }
 
   load();
-  return null;
+  return liveReload(() => { if (!document.querySelector('.modal-wrap')) load(true); });
 }
