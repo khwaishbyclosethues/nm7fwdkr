@@ -5,6 +5,9 @@ const AFTER_SCAN_PAUSE = 600; // ms after any accepted scan before the next one
 const READ_GAP = 35; // ms between one picture read and the next (the camera gives a new picture every 33 ms)
 const STEADY_READS = 2; // a sticker counts once it is read this many times in a row (not while the camera sweeps past)
 const STEADY_TIME = 700; // ms: reads further apart than this do not count as in a row
+const HOLD_TIME = 250; // ms a sticker must be held still at the middle of the box before it counts
+const HOLD_MOVE = 0.08; // while held it may move this part of the box's width (a shaking hand), not more (the phone moving on)
+const MIDDLE = 0.25; // only a sticker whose middle is this near the middle of the box counts (part of the box's width)
 
 let zxing = null;
 async function zxingReader() {
@@ -45,7 +48,7 @@ export class CameraScanner {
     this.pauseUntil = 0;
     this.canvas = document.createElement('canvas');
     this.busy = false;
-    this.steady = null; // { code, n, at }: the sticker nearest the middle and how many reads in a row
+    this.steady = null; // { code, x, y, n, first, last }: the sticker held at the middle, where it was first read, how many reads
     this.gen = 0; // each start gets a new number, so a read loop from before a stop never keeps running
     this.starting = null;
   }
@@ -128,8 +131,8 @@ export class CameraScanner {
       if (!this.busy && this.video.readyState >= 2) {
         this.busy = true;
         try {
-          const codes = await this.read();
-          if (gen === this.gen) this.seen(codes);
+          const found = await this.read();
+          if (gen === this.gen) this.seen(found, this.box);
         } catch (e) { /* a frame that cannot be read is skipped */ }
         this.busy = false;
       }
@@ -157,10 +160,11 @@ export class CameraScanner {
     return { x0: fx(gr.left), x1: fx(gr.right), y0: fy(gr.top), y1: fy(gr.bottom) };
   }
 
-  /** The codes whose middle is inside the guide box, the one nearest the middle of the box first. */
+  /** The stickers whose middle is inside the guide box ({ code, x, y }), the one nearest the middle of the box first. */
   async read() {
     const v = this.video;
     const box = this.guideBox();
+    this.box = box;
     const found = []; // { code, x, y } in video pixels
     if (this.detector) {
       for (const b of await this.detector.detect(v)) {
@@ -195,29 +199,44 @@ export class CameraScanner {
   }
 
   /**
-   * codes: the codes in the guide box, nearest the middle first. At most one piece counts per read:
-   * the sticker nearest the middle, once it has been read STEADY_READS times in a row. A sticker that
+   * found: the stickers in the guide box ({ code, x, y }), nearest the middle first; box: the guide box.
+   * At most one piece counts per read: the sticker at the middle of the box, once it has been held still there
+   * for HOLD_TIME (read at least STEADY_READS times). Stickers next to it are left alone, even inside the box:
+   * the other sizes of a design hanging beside it, or the ones the phone passes over on its way. A sticker that
    * was counted does not count again while it stays in the box (and for SAME_CODE_GAP after it leaves).
    */
-  seen(codes) {
+  seen(found, box) {
     const now = Date.now();
-    const list = codes.map((raw) => String(raw).trim().toUpperCase()).filter(Boolean);
+    const list = found.map((f) => (typeof f === 'string' ? { code: f, x: NaN, y: NaN } : f))
+      .map((f) => ({ code: String(f.code).trim().toUpperCase(), x: f.x, y: f.y })).filter((f) => f.code);
     // Counted stickers still in the box stay counted, even when another sticker is nearer the middle.
-    for (const code of list) {
-      const last = this.lastSeen.get(code);
-      if (last !== undefined && now - last < SAME_CODE_GAP) this.lastSeen.set(code, now);
+    for (const f of list) {
+      const last = this.lastSeen.get(f.code);
+      if (last !== undefined && now - last < SAME_CODE_GAP) this.lastSeen.set(f.code, now);
     }
-    const best = list[0];
-    if (!best) return; // a blurred picture: keep waiting
-    if (this.lastSeen.get(best) === now) { this.steady = null; return; } // the sticker nearest the middle was counted already
+    const w = box && box.x1 > box.x0 ? box.x1 - box.x0 : 1;
+    const mx = box ? (box.x0 + box.x1) / 2 : NaN;
+    // Only at the middle of the box. A picture that misses the middle sticker (glare, blur) does not let the
+    // one beside it count instead: nothing counts from that picture, and the hold goes on.
+    const mid = list.filter((f) => !Number.isFinite(f.x) || !Number.isFinite(mx) || Math.abs(f.x - mx) <= MIDDLE * w);
+    const best = mid[0];
+    if (!best) return; // a blurred picture, or only stickers to the side: keep waiting
+    if (this.lastSeen.get(best.code) === now) { this.steady = null; return; } // the sticker at the middle was counted already
     const st = this.steady;
-    this.steady = st && st.code === best && now - st.at < STEADY_TIME ? { code: best, n: st.n + 1, at: now } : { code: best, n: 1, at: now };
-    if (this.steady.n < STEADY_READS) return;
+    const moved = st && Number.isFinite(best.x) && Number.isFinite(st.x) ? Math.hypot(best.x - st.x, best.y - st.y) / w : 0;
+    if (st && st.code === best.code && now - st.last < STEADY_TIME && moved <= HOLD_MOVE) {
+      st.n += 1;
+      st.last = now;
+    } else {
+      this.steady = { code: best.code, x: best.x, y: best.y, n: 1, first: now, last: now }; // a new sticker, or the phone moved on
+    }
+    const s = this.steady;
+    if (s.n < STEADY_READS || now - s.first < HOLD_TIME) return;
     if (now < this.pauseUntil) return; // a new sticker straight after another: it counts once the pause ends
-    this.lastSeen.set(best, now);
+    this.lastSeen.set(best.code, now);
     this.pauseUntil = now + AFTER_SCAN_PAUSE;
     this.steady = null;
-    this.onCode(best, 'scan');
+    this.onCode(best.code, 'scan');
   }
 
   /** Lets the same code count again straight away (for the "scan next piece" button). */
@@ -228,16 +247,15 @@ export class CameraScanner {
   }
 }
 
-/** Keeps the codes whose middle is inside the box, sorted by how near they are to its middle. */
+/** Keeps the stickers whose middle is inside the box, sorted by how near they are to its middle. */
 export function pickInBox(found, box) {
   const mx = (box.x0 + box.x1) / 2, my = (box.y0 + box.y1) / 2;
   const located = found.filter((f) => Number.isFinite(f.x) && Number.isFinite(f.y));
   // A reader that gives no position: trust it only when it saw one code.
-  if (!located.length) return found.length === 1 ? [found[0].code] : [];
+  if (!located.length) return found.length === 1 ? [{ code: found[0].code, x: NaN, y: NaN }] : [];
   return located
     .filter((f) => f.x >= box.x0 && f.x <= box.x1 && f.y >= box.y0 && f.y <= box.y1)
-    .sort((a, b) => Math.hypot(a.x - mx, a.y - my) - Math.hypot(b.x - mx, b.y - my))
-    .map((f) => f.code);
+    .sort((a, b) => Math.hypot(a.x - mx, a.y - my) - Math.hypot(b.x - mx, b.y - my));
 }
 
 /**

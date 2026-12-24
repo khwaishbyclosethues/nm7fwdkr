@@ -383,7 +383,7 @@ export function renderScan(view, opts = {}) {
         h('span', { class: 'muted' }, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} · ${sizes(lines.length)}`)),
       lines.length ? h('div', { class: 'count-list' }, rows)
         : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Scan the pieces one after another. Each one goes on this list; tap Save when you are done.')),
-      h('p', { class: 'help' }, 'Hold one sticker at a time inside the white box. A new sticker adds a line; the same sticker again adds one more piece. Nothing goes to the sheet until you tap Save. The list stays on this phone until then.'),
+      h('p', { class: 'help' }, 'Hold one sticker still between the dashed lines in the white box until it beeps. Stickers beside it are left alone. A new sticker adds a line; the same sticker again adds one more piece. Nothing goes to the sheet until you tap Save. The list stays on this phone until then.'),
       h('div', { class: 'row gap' },
         h('button', { class: 'btn primary grow ' + dirClass(st.action), disabled: !lines.length, onclick: saveAll }, icon('check'), saveLabel),
         h('button', { class: 'btn', disabled: !lines.length, onclick: clearList }, 'Clear')));
