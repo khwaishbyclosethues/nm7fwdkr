@@ -142,6 +142,13 @@ button { font: inherit; }
 .badge-ready { background: var(--in-bg); color: var(--in); }
 .badge-off { background: #eee; color: var(--muted); }
 .badge-wait { background: #fff1d6; color: var(--warn); }
+/* Under the header: something kept only on this phone, not in the sheet yet. */
+.unsaved { position: sticky; top: calc(3.4rem + env(safe-area-inset-top)); z-index: 19; background: #fff1d6; color: var(--warn); border-bottom: 1px solid #f0d9a8; }
+.unsaved[hidden] { display: none; }
+.unsaved-note { display: flex; align-items: center; justify-content: space-between; gap: .6rem; padding: .5rem 1rem; font-size: .9rem; max-width: 1280px; margin: 0 auto; }
+.unsaved-note + .unsaved-note { border-top: 1px solid #f0d9a8; }
+.unsaved-note.bad { color: var(--red); }
+.unsaved-note .btn { flex: none; background: #fff; }
 
 .proof { display: inline-flex; align-items: center; gap: .2rem; font-size: .8rem; font-weight: 600; white-space: nowrap; }
 .proof .icon { width: 1.05em; height: 1.05em; }
@@ -593,3 +600,4 @@ td.notscanned { font-weight: 600; }
 .photo-pick .preview { width: 96px; height: 120px; border-radius: 10px; border: 1px solid var(--line); background: var(--pink-2) center / cover no-repeat; display: grid; place-items: center; color: var(--muted); }
 .article-form .two { display: grid; grid-template-columns: 1fr 1fr; gap: .75rem; }
 @media (max-width: 520px) { .article-form .two { grid-template-columns: 1fr; } }
+.table.sizes td.inhand { white-space: nowrap; font-size: 1.05rem; }

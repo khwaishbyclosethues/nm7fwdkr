@@ -31,7 +31,7 @@ export function renderScan(view, opts = {}) {
     orderRef: list.lines.length ? list.orderRef || '' : '',
     returnDamaged: list.lines.length ? !!list.returnDamaged : false, // a return that came back damaged goes to the Damaged count
     // The action picker folds into one line once chosen, so the camera sits near the top on phones.
-    open: !allowed.includes(saved.action) && allowed.length > 1,
+    open: !allowed.includes(opts.action) && !allowed.includes(saved.action) && allowed.length > 1,
     current: null, // the piece on screen waiting for Save (hand correction)
     last: null, // the last piece saved in fast mode
   };

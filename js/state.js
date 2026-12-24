@@ -42,6 +42,7 @@ export function canMove(action) {
 
 export function remember(key, value) {
   try { localStorage.setItem('ss_' + key, JSON.stringify(value)); } catch (e) { /* ignore */ }
+  window.dispatchEvent(new CustomEvent('ss-remember', { detail: key }));
 }
 
 export function recall(key, fallback) {

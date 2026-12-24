@@ -1,7 +1,7 @@
 // STOCKSHELF: start-up, sign-in, the tab bar and moving between screens.
 import { h, put, add, clear, icon, toast, dialog } from './ui.js';
 import { call, me, cachedMe, catalog, queue, live, currentUser, setCredential, signOut, renderGoogleButton, SignInNeeded, onSignIn } from './api.js';
-import { S, can, go } from './state.js';
+import { S, can, go, recall } from './state.js';
 import { listenForWedge } from './scanner.js';
 import { renderScan, stopCamera } from './screens/scan.js';
 import { renderFind } from './screens/find.js';
@@ -109,6 +109,7 @@ function tabsFor() {
 function shell() {
   put(root, 
     h('header', { class: 'top', id: 'top' }),
+    h('div', { id: 'unsaved', class: 'unsaved', role: 'status' }),
     h('nav', { class: 'tabbar', id: 'tabbar', 'aria-label': 'Screens' }),
     h('main', { id: 'view', class: 'view' }));
   drawHeader();
@@ -129,9 +130,59 @@ function drawHeader() {
   const cur = tabOf((location.hash.slice(1) || '').split('/')[0]);
   const tabs = tabsFor();
   bar.classList.toggle('many', tabs.length > 7);
+  drawUnsaved();
   put(bar, tabs.map(([k, label, ic]) => h('a', { href: '#' + (k === 'orders' && !can('orders') ? 'credit' : k), class: 'tab' + (k === cur ? ' on' : ''), 'aria-current': k === cur ? 'page' : null },
     icon(ic), h('span', null, label))));
 }
+
+/**
+ * A bar under the header on every screen while something is kept only on this phone: a stock count or a scan
+ * list not saved yet, changes that could not be saved, or another person's changes waiting for them to sign in.
+ * Until then nothing of it is in the sheet, so In hand does not show it on any phone.
+ */
+function drawUnsaved() {
+  const el = document.getElementById('unsaved');
+  if (!el || !S.me) return;
+  const screen = (location.hash.slice(1) || '').split('/')[0] || 'scan';
+  const onScan = screen === 'scan';
+  const pcs = (n) => n + (n === 1 ? ' piece' : ' pieces');
+  const notes = [];
+  const list = recall('scanList:' + S.me.email, {}) || {};
+  const listLines = Array.isArray(list.lines) ? list.lines : [];
+  const count = recall('count', null);
+  const countLines = count && count.lines ? Object.values(count.lines) : [];
+  if (countLines.length && S.me.actions.includes('COUNT') && !(onScan && (recall('scan', {}) || {}).action === 'COUNT')) {
+    const n = countLines.reduce((t, l) => t + (Number(l.n) || 0), 0);
+    notes.push(h('div', { class: 'unsaved-note' },
+      h('span', null, icon('warn'), ' ', h('b', null, 'Stock count at ' + count.location + ' not saved: '),
+        pcs(n) + ', ' + countLines.length + (countLines.length === 1 ? ' size' : ' sizes') + '. In hand changes only after ',
+        h('b', null, 'Save count'), listLines.length ? '. Save or clear your list first, then open the count.' : '.'),
+      listLines.length ? null : h('a', { class: 'btn small', href: '#scan/count' }, 'Open count')));
+  }
+  if (listLines.length && !onScan) {
+    const n = listLines.reduce((t, l) => t + (Number(l.qty) || 0), 0);
+    notes.push(h('div', { class: 'unsaved-note' },
+      h('span', null, icon('warn'), ' ', h('b', null, 'Your list is not saved: '), pcs(n) + '. Nothing reaches the sheet until you press ', h('b', null, 'Save'), '.'),
+      h('a', { class: 'btn small', href: '#scan' }, 'Open list')));
+  }
+  const failed = queue.items.filter((i) => i.status === 'error' && i.email === S.me.email).length;
+  if (failed && !onScan) {
+    notes.push(h('div', { class: 'unsaved-note bad' },
+      h('span', null, icon('warn'), ' ', h('b', null, failed + (failed === 1 ? ' change was' : ' changes were') + ' not saved. '), 'Open Scan, then Recent, to try again.'),
+      h('a', { class: 'btn small', href: '#scan' }, 'Open')));
+  }
+  const others = queue.others();
+  const otherN = Object.values(others).reduce((t, n) => t + n, 0);
+  if (otherN && !onScan) {
+    notes.push(h('div', { class: 'unsaved-note' },
+      h('span', null, icon('warn'), ' ', h('b', null, otherN + (otherN === 1 ? ' change' : ' changes') + ' by ' + Object.keys(others).map((e) => String(e).split('@')[0]).join(', ')),
+        ' waiting on this phone. They reach the sheet when that person signs in here again.')));
+  }
+  put(el, notes);
+  el.hidden = !notes.length;
+}
+window.addEventListener('ss-remember', () => drawUnsaved());
+window.addEventListener('storage', () => drawUnsaved());
 
 async function userMenu() {
   const u = currentUser();
@@ -182,7 +233,7 @@ function route() {
     return;
   }
   view.className = 'view view-' + screen;
-  if (screen === 'scan') cleanup = renderScan(view);
+  if (screen === 'scan') cleanup = renderScan(view, arg === 'count' ? { action: 'COUNT' } : {});
   else if (screen === 'find') cleanup = renderFind(view, arg);
   else if (screen === 'orders') cleanup = renderOrders(view, arg);
   else if (screen === 'credit') cleanup = renderCredit(view, arg);
