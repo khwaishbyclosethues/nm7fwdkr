@@ -8,6 +8,8 @@ import { productCard, priceSmall, locKey } from '../components.js';
 import { scanSwitch } from './sell.js';
 
 const sizes = (n) => n + (n === 1 ? ' size' : ' sizes');
+const COUNT_NEEDS_UPDATE = 'Stock count now adds each scan to In hand, and the back office needs its update first: the owner pastes the new Code.gs '
+  + 'into Apps Script and makes a new version (Deploy → Manage deployments). Then close and open the app again.';
 
 let cam = null;
 
@@ -46,7 +48,9 @@ export function renderScan(view, opts = {}) {
     st.action = allowed.find((a) => !['COUNT', 'ADJUST'].includes(a)) || st.action;
   }
   if (st.toLocation === st.location) st.toLocation = S.me.locations.find((l) => l !== st.location);
-  const count = recall('count', { location: st.location, lines: {} });
+  // A stock count from the app before 24 Dec (a list saved at the end) left on this phone: offered once to add.
+  let oldCount = recall('count', null);
+  const oldLines = () => (oldCount && oldCount.lines ? Object.entries(oldCount.lines).filter(([, l]) => l.n > 0) : []);
   let dead = false;
   // STOCKSHELF open in a second browser tab on this phone: when the list or count changes there, show it here too,
   // so this tab never writes back an older list.
@@ -58,9 +62,7 @@ export function renderScan(view, opts = {}) {
       list.last = fresh.last || '';
       drawMiddle();
     } else if (e.key === 'ss_count') {
-      const fresh = recall('count', { location: count.location, lines: {} });
-      count.location = fresh.location || count.location;
-      count.lines = fresh.lines || {};
+      oldCount = recall('count', null);
       drawMiddle();
     }
   };
@@ -93,10 +95,10 @@ export function renderScan(view, opts = {}) {
     ].filter((g) => g[1].length);
     const a = ACTIONS[st.action];
     if (!st.open) {
-      const where = st.action === 'TRANSFER' ? st.location + ' → ' + st.toLocation : st.action === 'COUNT' ? count.location
+      const where = st.action === 'TRANSFER' ? st.location + ' → ' + st.toLocation
         : st.action === 'WRITE_OFF' ? 'From the Damaged count'
           : st.location + (st.action === 'RETURN' ? (st.returnDamaged ? ' · damaged, kept aside' : ' · good, back on the shelf') : '');
-      const how = ['COUNT', 'ADJUST'].includes(st.action) ? '' : st.mode === 'fast' ? ' · saves on scan' : ' · list, then Save';
+      const how = st.action === 'ADJUST' ? '' : st.action === 'COUNT' ? ' · each scan adds 1' : st.mode === 'fast' ? ' · saves on scan' : ' · list, then Save';
       put(controls,
         h('div', { class: 'row between' },
           h('div', { class: 'grow' },
@@ -129,15 +131,7 @@ export function renderScan(view, opts = {}) {
         field('From', seg(locs, st.location, (v) => { st.location = v; if (st.toLocation === v) st.toLocation = locs.find((l) => l !== v); keep(); drawControls(); })),
         field('To', seg(locs, st.toLocation, (v) => { st.toLocation = v; if (st.location === v) st.location = locs.find((l) => l !== v); keep(); drawControls(); })));
     }
-    return field('Place', seg(locs, st.action === 'COUNT' ? count.location : st.location, (v) => {
-      if (st.action === 'COUNT') {
-        if (Object.keys(count.lines).length && count.location !== v) {
-          toast('Save or clear the count for ' + count.location + ' first.', 'error');
-          return;
-        }
-        count.location = v;
-        saveCount();
-      }
+    return field('Place', seg(locs, st.location, (v) => {
       st.location = v;
       keep();
       drawControls();
@@ -262,7 +256,7 @@ export function renderScan(view, opts = {}) {
       showNotFound(code);
       return;
     }
-    if (st.action === 'COUNT') { addToCount(s, how); return; }
+    if (st.action === 'COUNT' && !S.me.countAdds) { beep(false); toast(COUNT_NEEDS_UPDATE, 'error'); return; }
     if (st.action === 'ADJUST') {
       if (st.current) {
         beep(st.current.s.code === s.code);
@@ -274,7 +268,8 @@ export function renderScan(view, opts = {}) {
       drawMiddle();
       return;
     }
-    if (st.mode === 'fast') {
+    // A stock count saves each scan straight away: every piece scanned adds 1 to In hand at the place.
+    if (st.mode === 'fast' || st.action === 'COUNT') {
       beep(true);
       st.last = { s, item: send(s, 1, how) };
       drawMiddle();
@@ -296,7 +291,11 @@ export function renderScan(view, opts = {}) {
 
   function drawMiddle() {
     clear(middle);
-    if (st.action === 'COUNT') { add(middle, countPanel()); return; }
+    if (oldLines().length && S.me.actions.includes('COUNT')) add(middle, oldCountCard());
+    if (st.action === 'COUNT' && !S.me.countAdds) {
+      add(middle, h('div', { class: 'card notfound' }, h('h3', null, icon('warn'), ' Stock count is waiting for an update'), h('p', null, COUNT_NEEDS_UPDATE)));
+      return;
+    }
     if (usesList()) { add(middle, listPanel()); return; }
     if (st.current) {
       add(middle, currentPanel());
@@ -310,7 +309,9 @@ export function renderScan(view, opts = {}) {
     }
     add(middle, h('div', { class: 'card empty' }, icon('scan', 'big'), h('p', null,
       st.action === 'ADJUST' ? 'Scan a sticker. The piece shows here; type how many there are, then tap Save.'
-        : 'Scan pieces one after another. Each scan is saved straight away.')));
+        : st.action === 'COUNT' ? 'Scan every piece on the shelf, one after another. Each scan adds 1 to In hand at ' + st.location
+          + ' straight away. Scanned one twice? Press Undo on it under Recent.'
+          : 'Scan pieces one after another. Each scan is saved straight away.')));
   }
 
   /* ---------------------------------------------------------------- the list of scanned pieces */
@@ -456,134 +457,55 @@ export function renderScan(view, opts = {}) {
     if (st.action === 'TRANSFER') p.toLocation = st.toLocation;
     if (st.action === 'PACK') { p.orderSource = st.source; if (st.orderRef) p.orderRef = st.orderRef; }
     if (st.action === 'RETURN' && st.returnDamaged) p.damaged = true;
+    if (st.action === 'COUNT') p.add = 1; // each piece scanned adds to In hand
     if (counted !== undefined) p.counted = counted;
     const a = ACTIONS[st.action];
     const text = st.action === 'ADJUST' ? `Correction: ${counted} at ${st.location}`
       : st.action === 'TRANSFER' ? `Moved ${qty} · ${st.location} → ${st.toLocation}`
-        : st.action === 'COUNT' ? `Counted ${counted} at ${st.location}`
           : st.action === 'WRITE_OFF' ? `Written off −${qty} damaged`
             : st.action === 'RETURN' && st.returnDamaged ? `Return, damaged +${qty} (kept aside)`
               : `${a.short} ${a.dir > 0 ? '+' : '−'}${qty} · ${st.location}`;
     return queue.add(p, { text, code: s.code, title: (s.design || {}).title, size: s.size, colour: s.colour, image: s.image });
   }
 
-  /* ---------------------------------------------------------------- stock count */
+  /* ---------------------------------------------------------------- a count from before, never saved */
 
-  function saveCount() { remember('count', count); }
-
-  function addToCount(s, how) {
-    const line = count.lines[s.code] || { n: 0, how: 'scan', at: 0 };
-    line.n += 1;
-    line.how = worse(line.how, how);
-    line.at = Date.now();
-    count.lines[s.code] = line;
-    count.location = st.location;
-    saveCount();
-    beep(true);
-    drawMiddle();
-  }
-
-  function countPanel() {
-    const codes = Object.keys(count.lines).sort((a, b) => count.lines[b].at - count.lines[a].at);
-    const pieces = codes.reduce((t, c) => t + count.lines[c].n, 0);
-    const seeStock = can('stock:view');
-    const lk = locKey(count.location);
-    const rows = codes.map((code) => {
-      const s = catalog.find(code);
-      const line = count.lines[code];
-      const was = s && seeStock ? s[lk] : null;
-      const ns = s && seeStock ? s.ns || 0 : 0;
-      const step = (d) => {
-        const before = line.n;
-        line.n = Math.max(0, line.n + d);
-        handStep(line, line.n - before);
-        saveCount();
-        drawMiddle();
-      };
-      return h('div', { class: 'count-line' },
-        s && s.image ? h('img', { src: shopifyImg(s.image, 120), alt: '' }) : h('div', { class: 'thumb-empty' }),
-        h('div', { class: 'grow' },
-          h('div', { class: 'mono small' }, code, ' ', proofMark(proofOf(line, true))),
-          h('div', { class: 'ellipsis' }, s ? designNo(s.design.no) + ' ' + s.design.title : '?'),
-          priceSmall(s),
-          h('div', { class: 'small muted' }, s ? [s.colour, s.size].filter(Boolean).join(' · ') : '',
-            was !== null && was !== undefined ? h('span', { class: line.n === was ? 'ok' : 'warnc' }, ' · in hand ' + was) : null,
-            ns ? h('span', { class: 'notscanned' }, ' · ' + ns + ' not scanned') : null)),
-        h('button', { class: 'btn icon-btn', 'aria-label': 'One less', onclick: () => step(-1) }, icon('minus')),
-        h('span', { class: 'qty' }, line.n),
-        h('button', { class: 'btn icon-btn', 'aria-label': 'One more', onclick: () => step(1) }, icon('plus')));
-    });
-    return h('div', { class: 'card count' },
-      h('div', { class: 'row between' }, h('h3', null, 'Counting at ' + count.location),
-        h('span', { class: 'muted' }, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} · ${sizes(codes.length)}`)),
-      h('p', { class: 'help' }, 'Scan every piece on the shelf, one by one. The sizes you scan become what you counted at ',
-        count.location, '. When you save, you choose what happens to sizes you did not scan. Your count is kept on this phone until you save it.'),
-      codes.length ? h('div', { class: 'count-list' }, rows) : h('div', { class: 'empty small' }, icon('scan', 'big'), h('p', null, 'Nothing counted yet.')),
+  function oldCountCard() {
+    const lines = oldLines();
+    const pieces = lines.reduce((t, [, l]) => t + l.n, 0);
+    return h('div', { class: 'card old-count' },
+      h('h3', null, icon('warn'), ' A stock count from before was not saved'),
+      h('p', null, `${pieces} ${pieces === 1 ? 'piece' : 'pieces'} of ${sizes(lines.length)} at ${oldCount.location}, counted with the app before 24 Dec. Nothing of it is in In hand yet.`),
+      h('ul', { class: 'small old-count-list' }, lines.map(([code, l]) => h('li', null, h('span', { class: 'mono' }, code), ' × ' + l.n))),
       h('div', { class: 'row gap' },
-        h('button', { class: 'btn primary grow', disabled: !codes.length, onclick: finishCount }, icon('check'), 'Save count'),
-        h('button', { class: 'btn', disabled: !codes.length, onclick: clearCount }, 'Clear')));
+        h('button', { class: 'btn primary grow', onclick: addOld }, icon('check'), 'Add them to In hand'),
+        h('button', { class: 'btn', onclick: dropOld }, 'Throw away')));
   }
 
-  async function finishCount() {
-    const codes = Object.keys(count.lines);
-    const loc = count.location;
-    const lk = locKey(loc);
-    const seeStock = can('stock:view');
-    const scanned = new Set(codes);
-    const designs = new Set(codes.map((c) => (catalog.find(c) || {}).productId).filter(Boolean));
-    // Sizes not scanned that would become 0 with each choice (with stock numbers hidden, every size of the design).
-    // Shopify's pieces not scanned yet were put at CP Tank at the start, so a full count there clears them too.
-    const firstPlace = S.me.locations[0];
-    const left = (s) => s[lk] > 0 || (loc === firstPlace && s.ns > 0);
-    const notScanned = (s) => !scanned.has(s.code) && s.onWebsite !== 0 && (!seeStock || left(s));
-    const sameDesigns = catalog.sizes.filter((s) => designs.has(s.productId) && notScanned(s));
-    const everything = seeStock ? catalog.sizes.filter((s) => !scanned.has(s.code) && left(s)) : [];
-    let pick = 'scanned';
-    const choices = [
-      ['scanned', 'Only the sizes I scanned', `${sizes(codes.length)} set to what you counted. Nothing else changes.`],
-      ['designs', 'Also the other sizes of these designs', `Sizes of the same ${designs.size === 1 ? 'design' : designs.size + ' designs'} that you did not scan become 0 at ${loc}` +
-        (sameDesigns.length ? ` (${sizes(sameDesigns.length)}).` : ' (none).')],
-    ];
-    if (seeStock) {
-      choices.push(['all', `Everything at ${loc}`, `I counted the whole of ${loc}: every size I did not scan becomes 0 there (${sizes(everything.length)}).`]);
-    }
-    const box = h('div', { class: 'choices' }, choices.map(([v, label, help]) => h('label', { class: 'choice' },
-      h('input', { type: 'radio', name: 'countpick', value: v, checked: v === pick, onchange: () => { pick = v; } }),
-      h('span', null, h('b', null, label), h('div', { class: 'small muted' }, help)))));
-    const ok = await dialog('Save this count?', h('div', null, h('p', null, `${sizes(codes.length)} counted at ${loc}.`), box),
-      [{ label: 'Save count', value: true, kind: 'primary' }, { label: 'Not yet', value: false }]);
-    if (!ok) return;
-    const zero = pick === 'designs' ? sameDesigns : pick === 'all' ? everything : [];
-    if (pick === 'all') {
-      const sure = await dialog('Set ' + sizes(zero.length) + ' to 0?', h('div', null,
-        h('p', null, 'Every size you did not scan becomes 0 at ', h('b', null, loc), '. Only do this after counting every shelf there.'),
-        h('p', { class: 'small muted' }, 'The website goes down for these sizes too. Each change can be undone from Reports → Changes.')),
-      [{ label: 'Yes, set them to 0', value: true, kind: 'danger' }, { label: 'Back', value: false }]);
-      if (!sure) return;
-    }
-    const was = st.action;
+  function addOld() {
+    if (!S.me.countAdds) { toast(COUNT_NEEDS_UPDATE, 'error'); return; }
+    const lines = oldLines();
+    const was = [st.action, st.location];
     st.action = 'COUNT';
-    const keepLoc = st.location;
-    st.location = loc;
-    for (const code of codes) {
+    st.location = S.me.locations.includes(oldCount.location) ? oldCount.location : st.location;
+    for (const [code, l] of lines) {
       const s = catalog.find(code);
-      if (s) send(s, 1, proofOf(count.lines[code], true), count.lines[code].n);
+      if (s) send(s, l.n, proofOf(l));
     }
-    for (const s of zero) send(s, 1, 'manual', 0); // not scanned: marked as a hand change
-    st.action = was;
-    st.location = keepLoc;
-    count.lines = {};
-    saveCount();
-    toast(`Count saved: ${sizes(codes.length)} counted${zero.length ? ', ' + zero.length + ' set to 0' : ''}. Sending to the sheet…`, 'ok');
-    drawMiddle();
+    [st.action, st.location] = was;
+    forgetOld();
+    toast(`Adding ${sizes(lines.length)} to In hand…`, 'ok');
   }
 
-  async function clearCount() {
-    const ok = await dialog('Clear this count?', h('p', null, 'The pieces counted so far will be forgotten. Nothing is changed in the sheet.'),
-      [{ label: 'Clear', value: true, kind: 'danger' }, { label: 'Keep', value: false }]);
-    if (!ok) return;
-    count.lines = {};
-    saveCount();
+  async function dropOld() {
+    const ok = await dialog('Throw this count away?', h('p', null, 'The pieces in it are forgotten. Nothing changes in the sheet.'),
+      [{ label: 'Throw away', value: true, kind: 'danger' }, { label: 'Keep', value: false }]);
+    if (ok) forgetOld();
+  }
+
+  function forgetOld() {
+    oldCount = null;
+    remember('count', null);
     drawMiddle();
   }
 
@@ -693,10 +615,9 @@ function handStep(line, d) {
   else if (d < 0 && line.plus) line.plus = Math.max(0, line.plus + d);
 }
 
-/** The mark a line is saved with. A count of 0 has no scanned piece left, so it is a hand change. */
-function proofOf(line, isCount) {
+/** The mark a line is saved with. */
+function proofOf(line) {
   if (line.how === 'manual' || line.plus > 0) return 'manual';
-  if (isCount && !(line.n > 0)) return 'manual';
   return line.how || 'scan';
 }
 

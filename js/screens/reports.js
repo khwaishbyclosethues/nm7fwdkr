@@ -106,7 +106,7 @@ function todayReport(view) {
             line('Received', d.stock.received), line('Returns, good', d.stock.returns),
             line('Returns, damaged', d.stock.returnsDamaged, null, true), line('Marked damaged', d.stock.damaged, null, true),
             line('Damaged written off', d.stock.writtenOff), line('Moves between places', d.stock.moved),
-            line('Hand corrections', d.stock.corrections, '#reports/changes'), line('Stock counts saved', d.stock.counts),
+            line('Hand corrections', d.stock.corrections, '#reports/changes'), line('Pieces scanned in stock counts', d.stock.counts),
             line('Website updates that failed', d.websiteErrors, can('website:retry') ? '#admin' : null, true),
             d.website && d.day === d.today ? line('Sizes different on Shopify (check at ' + String(d.website.at).slice(11, 16) + ')', d.website.differ,
               can('website:check') ? '#admin' : null, true) : null,

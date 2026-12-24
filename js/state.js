@@ -15,7 +15,7 @@ export const ACTIONS = {
   EXCHANGE_OUT: { label: 'Exchange sent out', short: 'Exchange out', dir: -1, help: 'A replacement piece sent to a customer.' },
   DAMAGE: { label: 'Damaged', short: 'Damaged', dir: -1, help: 'A piece is damaged: it comes off the shelf and the website, and is kept in the Damaged count.' },
   TRANSFER: { label: 'Move between places', short: 'Moved', dir: 0, help: 'Pieces moved between CP Tank and Kolkata.' },
-  COUNT: { label: 'Stock count', short: 'Count', dir: 0, help: 'Scan every piece on the shelf; save the count at the end.' },
+  COUNT: { label: 'Stock count', short: 'Count', dir: 1, help: 'Scan every piece on the shelf, one by one. Each scan adds 1 to In hand at this place straight away.' },
   ADJUST: { label: 'Hand correction', short: 'Correction', dir: 0, help: 'Set a number by hand. Shown with the hand symbol.' },
   WRITE_OFF: { label: 'Write off damaged', short: 'Written off', dir: 0, help: 'A damaged piece cannot be fixed: it leaves the Damaged count for good.' },
 };

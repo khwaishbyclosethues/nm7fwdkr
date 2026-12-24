@@ -151,13 +151,12 @@ function drawUnsaved() {
   const listLines = Array.isArray(list.lines) ? list.lines : [];
   const count = recall('count', null);
   const countLines = count && count.lines ? Object.values(count.lines) : [];
-  if (countLines.length && S.me.actions.includes('COUNT') && !(onScan && (recall('scan', {}) || {}).action === 'COUNT')) {
-    const n = countLines.reduce((t, l) => t + (Number(l.n) || 0), 0);
+  // A count left from the app before 24 Dec (counts were saved at the end then). Scan shows it with Add and Throw away.
+  const n = countLines.reduce((t, l) => t + (Number(l.n) || 0), 0);
+  if (n && S.me.actions.includes('COUNT') && !onScan) {
     notes.push(h('div', { class: 'unsaved-note' },
-      h('span', null, icon('warn'), ' ', h('b', null, 'Stock count at ' + count.location + ' not saved: '),
-        pcs(n) + ', ' + countLines.length + (countLines.length === 1 ? ' size' : ' sizes') + '. In hand changes only after ',
-        h('b', null, 'Save count'), listLines.length ? '. Save or clear your list first, then open the count.' : '.'),
-      listLines.length ? null : h('a', { class: 'btn small', href: '#scan/count' }, 'Open count')));
+      h('span', null, icon('warn'), ' ', h('b', null, 'A stock count from before is not saved: '), pcs(n) + ' at ' + count.location + '. Open Scan to add them to In hand.'),
+      h('a', { class: 'btn small', href: '#scan/count' }, 'Open')));
   }
   if (listLines.length && !onScan) {
     const n = listLines.reduce((t, l) => t + (Number(l.qty) || 0), 0);
